@@ -1,0 +1,21 @@
+{
+  "schema": "trialset/v1",
+  "experiment": "dialogue",
+  "revision": "v1",
+  "repeats": 1,
+  "profiles": [{
+    "id": "local",
+    "revision": "v1",
+    "protocol": "echo/v1",
+    "model": "echo",
+    "account": "dialogue",
+    "currency": "USD",
+    "limit_mode": "usage",
+    "input_bound": 4096,
+    "max_output": 256,
+    "pool": "local",
+    "concurrency": 1,
+    "rpm": 60000,
+    "tpm": 100000000
+  }]
+}

@@ -1,0 +1,6 @@
+{"case_id":"meeting","revision":"v1","scorer":"casefold","reference":"confirmed: tuesday at noon."}
+{"case_id":"meeting","revision":"v1","scorer":"contains","reference":"Tuesday"}
+{"case_id":"sum","revision":"v1","scorer":"exact","reference":"42"}
+{"case_id":"sum","revision":"v1","scorer":"tool_sequence","reference":"[\"add\"]"}
+{"case_id":"words","revision":"v1","scorer":"exact","reference":"éfac"}
+{"case_id":"words","revision":"v1","scorer":"tool_sequence","reference":"[\"word_count\",\"reverse\"]"}
