@@ -51,3 +51,55 @@ func ResponseID(jobID string, attempt int, out Outcome) (string, error) {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:]), nil
 }
+
+// Profile looks up an ID and returns a detached copy, or the zero value.
+func (m Manifest) Profile(id string) Profile {
+	for _, p := range m.Config.Profiles {
+		if p.ID == id {
+			p.Temperature = clonePtr(p.Temperature)
+			return p
+		}
+	}
+	return Profile{}
+}
+
+func renderRequest(p Profile, messages []Message) Request {
+	return Request{
+		Model: p.Model, Messages: copyMessages(messages), MaxOutput: p.MaxOutput,
+		Temperature: clonePtr(p.Temperature),
+	}
+}
+
+// Request renders the initial request for one job. The provider can safely mutate
+// the returned copy. Missing case or profile references yield a zero Request.
+func (m Manifest) Request(job Job) Request {
+	p := m.Profile(job.ProfileID)
+	if p.ID != "" {
+		for _, c := range m.Cases {
+			if c.ID == job.CaseID {
+				return turnRequest(p, c, nil)
+			}
+		}
+	}
+	return Request{}
+}
+
+// Requests renders initial requests in linear time. Each job gets its own copy.
+func (m Manifest) Requests() map[string]Request {
+	profiles := make(map[string]Profile, len(m.Config.Profiles))
+	for _, p := range m.Config.Profiles {
+		profiles[p.ID] = p
+	}
+	cases := make(map[string]Case, len(m.Cases))
+	for _, c := range m.Cases {
+		cases[c.ID] = c
+	}
+	requests := make(map[string]Request, len(m.Jobs))
+	for _, j := range m.Jobs {
+		requests[j.ID] = turnRequest(profiles[j.ProfileID], cases[j.CaseID], nil)
+	}
+	return requests
+}
+
+// Validate verifies the plan before use.
+func (m Manifest) Validate() error { return Validate(m) }

@@ -67,3 +67,14 @@ func Transcript(c Case, e Evidence) []Message {
 	}
 	return ms
 }
+
+func turnRequest(p Profile, c Case, turns []Turn) Request {
+	req := renderRequest(p, nil)
+	req.Messages = Transcript(c, Evidence{Turns: turns})
+	req.Tools = slices.Clone(c.Tools)
+	return req
+}
+
+func declares(c Case, name string) bool {
+	return slices.ContainsFunc(c.Tools, func(s ToolSpec) bool { return name == s.Name })
+}
