@@ -1,57 +1,86 @@
 # Trialset
 
-Trialset is a Go library and command-line tool for evaluating models and tool-using agents. Freeze a conversation, run it against one or more profiles and score the saved transcript with multiple rules. Inspect results in a self-contained HTML report. Changing a local scoring rule costs zero additional generations.
+Trialset is a Go library and CLI for evaluating language models and tool-using agents. It saves each response in SQLite so you can change a scoring rule, correct an answer key, or inspect a failed tool call without sending the prompt again.
 
-**Development preview.** Runs on one machine with one active coordinator per database. Includes an offline echo provider and an HTTPS adapter for OpenAI-compatible Chat Completions. Check a provider's model IDs, response format and billing rules before using it with a paid account.
+Runs stay on one machine. Use [Echo](provider/echo) for offline tests or connect an [OpenAI-compatible Chat Completions endpoint](docs/operations.md#configure-chat-completions) over HTTPS.
 
-## Try it offline
+[Go reference](https://pkg.go.dev/github.com/Amikotha/trialset) · [Agent guide](docs/agents.md) · [Operations](docs/operations.md) · [Releases](https://github.com/Amikotha/trialset/releases)
 
-Use Go 1.27.5 from the repository root. Building downloads the pinned Go dependencies. The example itself needs no network or API key.
+## Install
+
+Use Go 1.27 or later. The CLI builds without cgo.
 
 ```sh
-go build -trimpath -o trialset ./cmd/trialset
-./trialset plan -config examples/offline/config.json -cases examples/offline/cases.jsonl -out plan.json
-./trialset run -plan plan.json -db trialset.db
-./trialset status -plan plan.json -db trialset.db
-./trialset score -plan plan.json -db trialset.db -keys examples/offline/keys.jsonl -revision v1
-./trialset export -plan plan.json -db trialset.db -keys examples/offline/keys.jsonl -revision v1 -out export
-./trialset view -dir export -out results.html
+go install github.com/Amikotha/trialset/cmd/trialset@v0.1.0
 ```
 
-On Windows, use `-o trialset.exe` and `./trialset.exe`. Start in a fresh directory for output or choose unused paths. Keep the database to resume work.
+For the library, run `go get github.com/Amikotha/trialset@v0.1.0` in your Go module.
 
-Open `results.html` in a browser. Filter jobs by model, status or score. Select a job to inspect the conversation, grades, individual attempts and metadata. Use **J/K** to step through jobs and **/** to search. Everything is embedded, including private inputs and outputs. No server or internet connection is required.
+## Score the same answers twice
 
-For a complete tool-using example, follow [Offline dialogue and tools](examples/dialogue/README.md). It runs three conversations and six grading decisions. The [agent guide](docs/agents.md) shows how to add tools and drive follow-up turns from Go.
+Should `zürich` count as a match for `Zürich`? Try both rules on the same three responses. This example uses Echo, which returns the text you send it. You don't need an API key.
 
-The echo provider returns each user message verbatim. Look in `export/grades.jsonl` for scores **1, 0, 1**. Case `02` says `zürich`; its key says `Zürich`. Match the grade's `response_id` to `export/evidence.jsonl` to inspect the answer. Run the same `run` command again: all three jobs already have answers. To try a case-insensitive rule, run `go run ./examples/custom`. It scores a single saved answer twice and prints `v1: 0` and `v2: 1`.
-
-## Use the Go API
-
-[`examples/custom/main.go`](examples/custom/main.go) is a complete application using public imports. A caller supplies a provider per profile ID and a scorer per key's `scorer` ID. Only `Run` needs providers.
-
-```go
-manifest, err := trialset.Plan(config, cases)
-if err != nil { return err }
-db, err := sqlite.Open("answers.db")
-if err != nil { return err }
-defer db.Close()
-
-report, err := trialset.Run(ctx, db, manifest, map[string]trialset.Provider{
-    "local": echo.Provider{},
-}, trialset.RunOptions{Workers: 2, Tools: trialset.BuiltinTools()})
-if err != nil { return err }
-if report.Completed != report.Total {
-    return fmt.Errorf("missing answers: %v", report.Missing)
-}
-if len(report.Stopped) != 0 || len(report.Unsettled) != 0 {
-    return fmt.Errorf("stopped: %v, unsettled: %v", report.Stopped, report.Unsettled)
-}
+```sh
+git clone --depth 1 --branch v0.1.0 https://github.com/Amikotha/trialset.git
+cd trialset
+trialset plan -config examples/offline/config.json -cases examples/offline/cases.jsonl -out plan.json
+trialset run -plan plan.json -db trialset.db
 ```
 
-Use `Status` to check missing answers, stopped trajectories and unsettled costs independently. `Score` runs trusted local callbacks. `Export` preserves grade history. `ExportSelected` requires a complete set of matching keys, verifies each decision and writes statistics. `Resolve` records an operator's decision about a specific attempt. See [inputs, accounting and recovery](docs/operations.md) for file formats, usage-based limits and failure policy.
+The plan fixes the prompts, model settings and repeat count. The database holds the answers. Both scoring passes read that database:
 
-For paid use, call `sqlite.Create` once for a new ledger, then `sqlite.OpenExisting` on every resume. Check `manifest.Estimates()` before running. Built-in providers check their profile binding. Custom providers must handle cancellation, perform at most one generation per call, and return sanitized outcomes. Implement `CheckProfile(trialset.Profile) error` to reject an incorrect binding before work starts.
+```sh
+trialset score -plan plan.json -db trialset.db -keys examples/offline/keys.jsonl -revision v1
+trialset score -plan plan.json -db trialset.db -keys examples/offline/casefold.jsonl -revision v1
+trialset export -plan plan.json -db trialset.db -out export
+trialset view -dir export -out results.html
+```
+
+Open `results.html` and select case `02`. The two grades point to the same response.
+
+| Case | Response | Reference | `exact` | `casefold` |
+| --- | --- | --- | ---: | ---: |
+| 01 | Zürich | Zürich | 1 | 1 |
+| 02 | zürich | Zürich | 0 | 1 |
+| 03 | 東京 | 東京 | 1 | 1 |
+
+The report is a single HTML file. Press `/` to search and `J` or `K` to move between cases. **Keep reports private:** they embed the prompts, answers, tool exchanges and run metadata.
+
+## Run your own evaluation
+
+Start with [the example files](examples/offline). A **profile** describes a model, its generation settings and its budget. Trialset runs every case once per profile per repeat. Cases and answer keys live in separate JSON Lines files, joined by `case_id`.
+
+```json
+{"case_id":"capital","messages":[{"role":"user","content":"What is the capital of Peru? Reply with the city name only."}]}
+```
+
+```json
+{"case_id":"capital","revision":"v1","scorer":"exact","reference":"Lima"}
+```
+
+Use one row per scorer in the key file. The built-in scorers are `exact`, `casefold`, `contains`, `nonempty` and `tool_sequence`. For example, you can grade a calculation and separately check whether the agent called the expected tools in order.
+
+- [Dialogue and tools](examples/dialogue/README.md) runs three conversations, including a calculation and a string reversal. Each case has two scorers.
+- [Custom scoring in Go](examples/custom/main.go) changes the implementation of a scorer between revisions. Run it with `go run ./examples/custom`.
+- [Agent controllers](docs/agents.md#custom-go-controllers) choose the next user message from the transcript. Tool callbacks run in your process with its permissions.
+
+### Resume a run
+
+Run `trialset status -plan plan.json -db trialset.db` to check progress. Repeat the original `run` command with the same plan and database to continue eligible jobs. Only one coordinator can use a database at a time.
+
+A response can be complete while its charge is still unknown. Check `unsettled` separately. After a timeout, Trialset holds the estimated charge and blocks the job until you [reconcile the attempt](docs/operations.md#recovery).
+
+For paid runs, [configure prices, quotas and a spending cap](docs/operations.md#money-and-quotas) before using `-allow-paid`. The default policy reserves the estimated cost before each request. With `limit_mode: "usage"`, the request that crosses the threshold and any requests already in flight can take you over budget.
+
+### Export a result you can compare
+
+The example above exports the full grade history. To compute a mean for one rule and key set, select them explicitly:
+
+```sh
+trialset export -plan plan.json -db trialset.db -keys examples/offline/keys.jsonl -revision v1 -out private/exact
+```
+
+This export requires a grade for every expected decision. `summary.json` reports the mean and standard error for each profile and scorer. Trialset averages repeats within each case first, so each case has equal weight. See [scores, evidence and provenance](docs/operations.md#scores-evidence-and-provenance) for the file formats.
 
 ## Development
 
@@ -59,12 +88,9 @@ For paid use, call `sqlite.Create` once for a new ledger, then `sqlite.OpenExist
 go mod verify
 go mod tidy -diff
 go vet ./...
-go test -count=1 ./...
-go test -race ./...
+go test ./...
 ```
 
-The normal build supports `CGO_ENABLED=0`; the race detector needs cgo and a supported C compiler. Tests use synthetic inputs, temporary databases, subprocesses and loopback servers. No live model account is required. SQLite exports include `metadata.json` with build and evaluation provenance. Preserve the exact executable, original keys and plan when reproducing a run.
-
-The design draws on [Inspect AI's offline scoring workflow](https://inspect.aisi.org.uk/scoring-workflow.html), [Promptfoo's rate-limit handling](https://github.com/promptfoo/promptfoo/tree/main/src/scheduler) and the dataset conventions of [lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness). Trialset uses its own formats and implementation.
+Tests use temporary databases and local HTTP servers. To run `go test -race ./...`, enable cgo and install a supported C compiler.
 
 [MIT license](LICENSE) · [Changelog](CHANGELOG.md)
