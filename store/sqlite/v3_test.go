@@ -174,6 +174,58 @@ func TestUnknownPoolCooldown(t *testing.T) {
 	f.claim(2, 3*time.Minute, 1, "")
 }
 
+func TestAuditedResume(t *testing.T) {
+	p := profile()
+	f := setup(t, p)
+	f.claim(0, 0, 1, "")
+	job := f.m.Jobs[0].ID
+	check(t, f.Finish(f.ctx, job, 1, ts.Outcome{Kind: ts.Quarantined, Code: "model_mismatch"}, epoch))
+	f.claim(1, 0, 0, "profile paused")
+	if f.Resume(f.ctx, p.Account, p.ID, "fixed") == nil {
+		t.Fatal("resumed before reconciliation")
+	}
+	check(t, f.Resolve(f.ctx, ts.Resolution{JobID: job, Attempt: 1, Cost: new(int64(5)), Reason: "usage", Evidence: "receipt"}))
+	check(t, f.Resume(f.ctx, p.Account, p.ID, "fixed"))
+	f.claim(1, 0, 1, "")
+	check(t, f.Finish(f.ctx, f.m.Jobs[1].ID, 1, ts.Outcome{Kind: ts.Rejected, Code: "billing"}, epoch))
+	check(t, f.Resume(f.ctx, p.Account, "", "paid"))
+	f.reopen()
+	f.claim(0, 0, 0, "blocked")
+	f.claim(1, 0, 0, "blocked")
+	var n int
+	check(t, f.db.QueryRow(`SELECT count(*) FROM resumptions WHERE account=?`, p.Account).Scan(&n))
+	if n != 2 {
+		t.Fatal("missing resume history")
+	}
+}
+
+func TestResumeManifestNamesakes(t *testing.T) {
+	p := profile()
+	f := setup(t, p)
+	first := f.m
+	p.Revision = "2"
+	second := plan(t, "2", p)
+	check(t, f.Register(f.ctx, second))
+	for _, m := range []ts.Manifest{first, second} {
+		f.m = m
+		f.claim(0, 0, 1, "")
+		check(t, f.Finish(f.ctx, m.Jobs[0].ID, 1, ts.Outcome{Kind: ts.Rejected}, epoch))
+	}
+	check(t, f.ResumeManifest(f.ctx, second.ID, p.Account, p.ID, "fixed"))
+	if f.ResumeManifest(f.ctx, second.ID, p.Account, p.ID, "again") == nil || f.Resume(f.ctx, p.Account, p.ID, "ambiguous") == nil {
+		t.Fatal("resumed a different revision")
+	}
+	f.m = first
+	f.claim(1, 0, 0, "profile paused")
+	f.m = second
+	f.claim(1, 0, 1, "")
+	check(t, f.Finish(f.ctx, second.Jobs[1].ID, 1, ts.Outcome{Kind: ts.Rejected, Code: "billing"}, epoch))
+	if f.ResumeManifest(f.ctx, "unknown", p.Account, "", "paid") == nil {
+		t.Fatal("resumed an account outside manifest")
+	}
+	check(t, f.ResumeManifest(f.ctx, second.ID, p.Account, "", "paid"))
+}
+
 func TestStageAccountBarrier(t *testing.T) {
 	p, q, other := profile(), profile(), profile()
 	q.ID, q.Pool, other.ID, other.Account = "b", "second", "c", "other"
