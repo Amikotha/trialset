@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"testing"
 
 	ts "github.com/shanthropic/trialset"
@@ -160,5 +161,41 @@ func TestScoreCancellation(t *testing.T) {
 	}
 	if _, err := ts.Score(ctx, s, m, keys, "v1", map[string]ts.Scorer{"exact": fn}); !errors.Is(err, context.Canceled) || len(s.grades) != 0 {
 		t.Fatalf("canceled batch: grades = %+v, err = %v", s.grades, err)
+	}
+}
+
+func TestSelectGrades(t *testing.T) {
+	s, m, keys := offlineFixture(t, ts.Complete, ts.Complete)
+	keys = append(keys, ts.Key{CaseID: "q0", Scorer: "contains", Reference: new("missing"), Revision: "k2"})
+	want, err := ts.Score(t.Context(), s, m, keys, "v1", score.Builtins())
+	if err != nil || len(want) != 3 || *want[0].Score != 0 || *want[1].Score != 1 {
+		t.Fatalf("grades: %+v, %v", want, err)
+	}
+	old := want[0]
+	old.KeyRevision, old.KeyDigest = "k1", "old"
+	history := append(slices.Clone(want), old)
+	slices.Reverse(history)
+	if got, err := ts.SelectGrades(m, s.rows, history, keys, "v1"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("selection: %+v, %v", got, err)
+	}
+	for name, edit := range map[string]func(*ts.Grade){
+		"digest":   func(g *ts.Grade) { g.KeyDigest = "wrong" },
+		"key":      func(g *ts.Grade) { g.KeyRevision = "k3" },
+		"scorer":   func(g *ts.Grade) { g.Scorer = "other" },
+		"revision": func(g *ts.Grade) { g.Revision = "v2" },
+		"null":     func(g *ts.Grade) { g.Status, g.Score = "ungraded", nil },
+	} {
+		bad := slices.Clone(want)
+		edit(&bad[0])
+		if got, err := ts.SelectGrades(m, s.rows, bad, keys, "v1"); err == nil || got != nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+	if _, err := ts.SelectGrades(m, s.rows, append(history, want[0]), keys, "v1"); err == nil {
+		t.Fatal("accepted duplicate grade")
+	}
+	s.rows[0] = ts.Evidence{Schema: ts.Schema, Job: m.Jobs[0], State: ts.Pending}
+	if _, err := ts.SelectGrades(m, s.rows, want[2:], keys, "v1"); err == nil {
+		t.Fatal("accepted incomplete manifest")
 	}
 }
