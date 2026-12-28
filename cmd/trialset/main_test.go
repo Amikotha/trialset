@@ -100,6 +100,59 @@ func TestPreflightBeforeOpeningStore(t *testing.T) {
 	}
 }
 
+func TestPaidGuard(t *testing.T) {
+	m := fixture(t, chatProfile(t))
+	t.Setenv("TRIALSET_DEMO_A_B_BASE_URL", "https://fake-secret.invalid/v1")
+	t.Setenv("TRIALSET_DEMO_A_B_API_KEY", "fake-secret")
+	if out := invoke(t, invalid, "run"+stateArgs); !strings.Contains(out, "-allow-paid") {
+		t.Fatal(out)
+	}
+	if out := invoke(t, invalid, "run"+stateArgs+" -allow-paid"); !strings.Contains(out, "TRIALSET_DEMO_A_B_BASE_URL") {
+		t.Fatal(out)
+	}
+	invoke(t, invalid, "run"+stateArgs+" -allow-paid -init-db")
+	if _, err := os.Stat("state.db"); !os.IsNotExist(err) {
+		t.Fatalf("paid preflight touched the database: %v", err)
+	}
+	p := m.Config.Profiles[0]
+	p.ID = "DEMO_A-b"
+	if _, err := runProviders(append(m.Config.Profiles, p), true); err == nil || !strings.Contains(err.Error(), "share") {
+		t.Fatalf("expected environment collision, got %v", err)
+	}
+}
+
+func TestMixedPlanRequiresExplicitLedgerCreation(t *testing.T) {
+	chat := chatProfile(t)
+	chat.Cap = 1 // Below one reservation: no dispatch.
+	m := fixture(t, echoProfile(), chat)
+	t.Setenv("TRIALSET_DEMO_A_B_BASE_URL", "")
+	t.Setenv("TRIALSET_DEMO_A_B_API_KEY", "")
+	resolve := "resolve" + stateArgs + " -job " + m.Jobs[1].ID + " -attempt 1 -cost 0 -reason verified -evidence ticket -no-generation -retry"
+	for _, cmd := range []string{"status" + stateArgs, scoreArgs, "export" + stateArgs + " -out snapshot", resolve} {
+		invoke(t, failure, cmd)
+		if _, err := os.Stat("state.db"); !os.IsNotExist(err) {
+			t.Fatalf("%s created a ledger: %v", cmd, err)
+		}
+	}
+
+	t.Setenv("TRIALSET_DEMO_A_B_BASE_URL", baseURL)
+	t.Setenv("TRIALSET_DEMO_A_B_API_KEY", "fake-secret")
+	const run = "run" + stateArgs + " -allow-paid"
+	invoke(t, failure, run)
+	if _, err := os.Stat("state.db"); !os.IsNotExist(err) {
+		t.Fatalf("created a ledger without -init-db: %v", err)
+	}
+	invoke(t, incomplete, run+" -init-db")
+	invoke(t, failure, run+" -init-db")
+	if out := invoke(t, incomplete, run); !strings.Contains(out, `"completed":1`) || !strings.Contains(out, `"reason":"budget"`) {
+		t.Fatal(out)
+	}
+	t.Setenv("TRIALSET_DEMO_A_B_API_KEY", "")
+	if out := invoke(t, incomplete, scoreArgs); !strings.Contains(out, `"graded":1`) || !strings.Contains(out, `"missing":1`) {
+		t.Fatal(out)
+	}
+}
+
 func TestEndpointAndRedaction(t *testing.T) {
 	if out := invoke(t, success, "endpoint -url https://example.invalid/v1"); !strings.Contains(out, "endpoint_hash") || strings.Contains(out, "example.invalid") {
 		t.Fatal(out)
