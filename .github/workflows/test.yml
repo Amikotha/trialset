@@ -1,0 +1,55 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+      - run: go mod tidy -diff
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go test -mod=readonly -count=1 ./...
+        env:
+          CGO_ENABLED: '0'
+      - if: runner.os == 'Linux'
+        run: go test -race -mod=readonly ./...
+      - if: runner.os != 'Linux'
+        run: go build -trimpath ./cmd/trialset
+      - name: Offline CLI quickstart
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GOPROXY: 'off'
+        run: |
+          go build -trimpath -o trialset ./cmd/trialset
+          ./trialset plan -config examples/offline/config.json -cases examples/offline/cases.jsonl -out plan.json
+          ./trialset run -plan plan.json -db trialset.db
+          ./trialset status -plan plan.json -db trialset.db
+          ./trialset score -plan plan.json -db trialset.db -keys examples/offline/keys.jsonl -revision v1
+          ./trialset export -plan plan.json -db trialset.db -keys examples/offline/keys.jsonl -revision v1 -out export
+          ./trialset view -dir export -out results.html
+          test -s results.html
+          jq -e --slurpfile plan plan.json --slurpfile evidence export/evidence.jsonl --slurpfile grades export/grades.jsonl '
+            . == $plan[0] and
+            [.jobs[].case_id] == ["01", "02", "03"] and
+            [.jobs[].job_id] == [$evidence[].job.job_id] and
+            all($evidence[]; .state == "complete" and (.response_id | length) > 0) and
+            [$evidence[].response_id] == [$grades[].response_id] and
+            all($grades[]; .revision == "v1" and .status == "graded") and
+            [$grades[].score] == [1, 0, 1]
+          ' export/plan.json
+      - run: go run ./examples/custom
