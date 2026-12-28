@@ -1,13 +1,12 @@
 # Changelog
 
-## Unreleased
+## [v0.1.0](https://github.com/Amikotha/trialset/releases/tag/v0.1.0) · 2026-12-28
 
-- Added multi-turn dialogue, custom agents, native tool exchanges, explicit submissions and checkpointed transcripts.
-- Added usage-based cost and token limits, per-turn retry budgets and an audited resume command. SQLite migrates v2 ledgers to v3 on open.
-- Added multiple scorers per case, strict grade selection, repeat-aware summaries and an offline interactive HTML viewer.
-- Recorded build and scoring provenance, attempts and resolution history. Retained the identities of existing single-turn plans.
-- Changed `Message` and `Outcome` to contain slices. Go callers should use keyed literals and compare individual fields or use `reflect.DeepEqual`.
+First public release of the Go library and `trialset` CLI.
 
-- Added deterministic single-turn plans, offline echo and OpenAI-compatible Chat Completions.
-- Added bounded scheduling, SQLite reservations and recovery, and operator reconciliation.
-- Added exact and custom offline scoring with versioned grades, JSON Lines exports and a local CLI.
+- Plan and run single prompts, scripted conversations and tool-using agents with Echo or OpenAI-compatible Chat Completions.
+- Save attempts, usage, tool results and final responses in SQLite. Resume incomplete runs and reconcile uncertain charges.
+- Apply multiple scoring rules to saved responses and retain the history of key and rule revisions.
+- Export JSON Lines, per-scorer statistics and an offline HTML report with transcripts and build metadata.
+
+**Development databases:** Back up any schema v2 database before opening it. Trialset migrates it to v3 on first use. Review `unsettled` for earlier Chat responses with all-zero usage. See [recovery](docs/operations.md#recovery).
