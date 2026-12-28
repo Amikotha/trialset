@@ -1,8 +1,33 @@
 package trialset
 
 import (
+	"context"
 	"slices"
 )
+
+// Tool is trusted application code. It must validate its arguments, be safe for
+// concurrent use, honor cancellation and avoid irreversible side effects. Only
+// tools whose entire Spec matches the case can run. Errors are never sent verbatim.
+type Tool struct {
+	Spec ToolSpec
+	Call func(context.Context, string) (string, error)
+}
+
+// Agent controls a dialogue after each ordinary assistant answer. Next returns
+// a new user message, or an empty string to finish. Tool calls are managed by
+// the runner. All generation must go through the runner to be metered.
+type Agent struct {
+	Revision string
+	Next     func(context.Context, AgentState) (string, error)
+}
+
+// AgentState is a detached transcript including the most recent assistant reply.
+type AgentState struct {
+	Job      Job
+	Messages []Message
+	Output   Outcome
+	Turn     int
+}
 
 func copyMessages(ms []Message) []Message {
 	ms = slices.Clone(ms)
