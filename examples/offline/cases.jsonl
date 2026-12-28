@@ -1,0 +1,3 @@
+{"case_id":"01","group_id":"city","variant":"original","messages":[{"role":"user","content":"Zürich"}]}
+{"case_id":"02","group_id":"city","variant":"lowercase","messages":[{"role":"user","content":"zürich"}]}
+{"case_id":"03","messages":[{"role":"user","content":"東京"}]}

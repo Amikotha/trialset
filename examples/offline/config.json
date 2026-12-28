@@ -1,0 +1,24 @@
+{
+  "schema": "trialset/v1",
+  "experiment": "postcards",
+  "revision": "batch-1",
+  "repeats": 1,
+  "profiles": [{
+    "id": "local",
+    "revision": "v1",
+    "protocol": "echo/v1",
+    "model": "echo",
+    "max_output": 32,
+    "account": "offline",
+    "currency": "USD",
+    "cap": 0,
+    "input_bound": 128,
+    "input_price": 0,
+    "output_price": 0,
+    "fee": 0,
+    "pool": "local",
+    "concurrency": 1,
+    "rpm": 6000,
+    "tpm": 1000000
+  }]
+}
