@@ -2,8 +2,11 @@ package viewer
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,6 +60,50 @@ func write(t *testing.T, dir, name string, rows ...any) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, name), lines, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestOfflineHTML(t *testing.T) {
+	dir, e, g := fixture(t)
+	other := g
+	other.KeyRevision, other.KeyDigest, other.Score = "b", "second", new(1.0)
+	write(t, dir, "grades.jsonl", g, other)
+	write(t, dir, "metadata.json", map[string]uint64{hostile: 18446744073709551615})
+	write(t, dir, "attempts.jsonl", ts.Attempt{Schema: ts.Schema, JobID: e.Job.ID, Attempt: 1, Outcome: e.Outcome, ResponseID: e.ResponseID, Cost: e.Cost})
+	out := filepath.Join(dir, "results.html")
+	if err := Write(dir, out); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(dir, out); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("existing output: %v", err)
+	}
+	if info, err := os.Stat(out); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0) {
+		t.Fatalf("private output: %v, %v", info, err)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(b)
+	for _, want := range []string{"default-src 'none'", "sha256-" + hash(script), "sha256-" + hash(css), `"9007199254740993"`, `"18446744073709551615"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	if strings.Contains(html, "<img") || strings.Contains(html, "innerHTML") || strings.Count(html, "</script>") != 2 {
+		t.Fatal("unsafe markup")
+	}
+	_, tail, _ := strings.Cut(html, `id="report">`)
+	payload, _, _ := strings.Cut(tail, "</script>")
+	var data struct {
+		Metrics []metric   `json:"metrics"`
+		Grades  []ts.Grade `json:"grades"`
+	}
+	if err := json.Unmarshal([]byte(payload), &data); err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Metrics) != 2 || data.Metrics[0].KeyRevision != "a" || *data.Metrics[0].Mean != 0 || *data.Metrics[1].Mean != 1 || data.Grades[0].Reason != hostile {
+		t.Fatal("lost literal text or combined distinct keys")
 	}
 }
 
@@ -184,5 +231,55 @@ func TestAttemptLog(t *testing.T) {
 		if _, err := load(root); err == nil {
 			t.Errorf("accepted invalid attempt log: %s", label)
 		}
+	}
+}
+
+func TestInvalidExport(t *testing.T) {
+	dir, e, g := fixture(t)
+	out := filepath.Join(dir, "results.html")
+	fail := func() {
+		t.Helper()
+		if Write(dir, out) == nil {
+			t.Fatal("accepted invalid export")
+		}
+		if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("left output file: %v", err)
+		}
+	}
+	write(t, dir, "grades.jsonl", g, g)
+	fail()
+	write(t, dir, "grades.jsonl")
+	e.Outcome.Text = "different"
+	write(t, dir, "evidence.jsonl", e)
+	fail()
+	write(t, dir, "evidence.jsonl", ts.Evidence{Schema: ts.Schema, Job: e.Job, State: ts.Pending})
+	write(t, dir, "metadata.json", false)
+	fail()
+	if err := os.Remove(filepath.Join(dir, "metadata.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(dir, out); err != nil {
+		t.Fatalf("pending export with no grades or optional files: %v", err)
+	}
+}
+
+func TestRefuseSymlinks(t *testing.T) {
+	dir, _, _ := fixture(t)
+	path := filepath.Join(dir, "results.html")
+	target := filepath.Join(t.TempDir(), "outside")
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	if err := Write(dir, path); err == nil {
+		t.Fatal("accepted dangling output link")
+	}
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("wrote through link")
+	}
+	if err := os.Symlink(filepath.Join(dir, "plan.json"), filepath.Join(dir, "metadata.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(dir, path+".new"); err == nil {
+		t.Fatal("accepted linked metadata")
 	}
 }

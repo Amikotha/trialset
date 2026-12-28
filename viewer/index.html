@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-{{JS_HASH}}'; style-src 'sha256-{{CSS_HASH}}'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Trialset · Results</title>
+  <style>{{CSS}}</style>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <strong class="brand"><svg aria-hidden="true" viewBox="0 0 30 30"><rect width="30" height="30" rx="8" fill="currentColor"/><path d="M6 8h18l-2 4H8zm4 6h11l-2 4h-7zm3 6h5l-2.5 5z" fill="white"/></svg>Trialset</strong>
+    <span class="crumb">Results</span>
+    <span class="spacer"></span>
+    <span class="offline">Offline</span>
+    <button id="run">Run details</button>
+    <button class="icon" id="theme" title="Switch theme" aria-label="Switch theme">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18Z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"/></svg>
+    </button>
+  </div>
+</header>
+<main class="wrap">
+  <noscript>Enable JavaScript to explore this offline report.</noscript>
+  <div class="intro">
+    <div><div class="title"><h1 id="name"></h1><span class="tag" id="revision"></span></div><div id="scope"></div></div>
+    <div class="states" id="counts" aria-label="Run totals"></div>
+  </div>
+  <section class="card overview" aria-labelledby="results">
+    <div class="section-head">
+      <h2 id="results">Model results</h2>
+      <label id="rules">Scoring <select id="scoring" aria-label="Scorer, rule and key revision"></select></label>
+    </div>
+    <div class="table-scroll" tabindex="0" aria-label="Results by model and profile">
+      <table>
+        <thead><tr><th>Model · profile</th><th>Mean</th><th>Scored cases</th><th>Std. error</th><th id="graded">Graded</th><th>Ungraded</th><th>Complete / planned</th></tr></thead>
+        <tbody id="metrics"></tbody>
+      </table>
+    </div>
+    <div class="caption" id="method"></div>
+  </section>
+  <section aria-labelledby="jobs">
+    <div class="section-head jobs"><h2 id="jobs">Jobs</h2><span id="matches" aria-live="polite"></span><span class="spacer"></span><button class="link" id="reset">Reset filters</button></div>
+    <div class="toolbar">
+      <label class="search">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+        <input id="search" type="search" aria-label="Search jobs" placeholder="Search prompts, answers, tools…" autocomplete="off" spellcheck="false"><kbd>/</kbd>
+      </label>
+      <select id="model" aria-label="Model and profile"><option value="">All profiles</option></select>
+      <select id="state" aria-label="Job status">
+        <option value="">All statuses</option><option value="complete">Complete</option><option value="gap">Missing answer</option>
+        <option value="pending">Pending</option><option value="running">Running</option><option value="blocked">Blocked</option>
+        <option value="error">Errors</option><option value="stopped">Stopped</option><option value="recovered">Recovered</option>
+        <option value="hold">Cost on hold</option><option value="tool">Tool calls</option>
+      </select>
+      <select id="grade" aria-label="Score filter">
+        <option value="">All scores</option><option value="graded">Graded</option><option value="zero">Zero score</option>
+        <option value="positive">Positive score</option><option value="negative">Negative score</option>
+        <option value="ungraded">Ungraded</option><option value="missing">No grade record</option>
+      </select>
+      <select id="sort" aria-label="Sort jobs">
+        <option value="">Plan order</option><option value="case">Case ID</option><option value="repeat">Repeat</option>
+        <option value="low">Score ↑</option><option value="high">Score ↓</option><option value="slow">Slowest attempt</option>
+      </select>
+    </div>
+    <div class="workspace">
+      <section class="card list" aria-label="Matching jobs">
+        <div class="list-head"><span>Case &amp; prompt</span><span>Score</span></div>
+        <div id="rows"></div>
+        <div class="paging"><button id="back" aria-label="Previous page">‹</button><span id="page"></span><button id="more" aria-label="Next page">›</button></div>
+      </section>
+      <section class="card detail" id="detail" aria-label="Selected job">
+        <div class="detail-head"><div id="identity" aria-live="polite"></div><div class="step"><button id="prev" aria-label="Previous job" title="Previous job (K)">↑</button><button id="next" aria-label="Next job" title="Next job (J)">↓</button></div></div>
+        <div id="tabs" role="group" aria-label="Job details">
+          <button data-view="transcript">Transcript</button><button data-view="grades">Scoring</button><button data-view="attempts">Attempts</button><button data-view="metadata">Metadata</button>
+        </div>
+        <div id="content" tabindex="0"></div>
+      </section>
+    </div>
+  </section>
+  <footer><span>Private export · Contains prompts and model output</span><span><kbd>J</kbd> <kbd>K</kbd> Select job &nbsp; <kbd>/</kbd> Search &nbsp; <kbd>Esc</kbd> Clear</span></footer>
+</main>
+<dialog id="info" aria-labelledby="info-title">
+  <div class="section-head"><h2 id="info-title">Run details</h2><span class="spacer"></span><button id="close">Close</button></div>
+  <div id="run-data"></div>
+</dialog>
+<script type="application/json" id="report">{{DATA}}</script>
+<script>{{JS}}</script>
+</body>
+</html>

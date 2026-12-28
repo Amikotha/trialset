@@ -4,18 +4,31 @@ package viewer
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 
 	ts "github.com/shanthropic/trialset"
 )
+
+//go:embed index.html
+var page string
+
+//go:embed viewer.css
+var css string
+
+//go:embed viewer.js
+var script string
 
 const maxExportBytes = 256 << 20
 
@@ -35,6 +48,46 @@ type metric struct {
 	Revision    string `json:"revision"`
 	KeyRevision string `json:"key_revision"`
 	Applicable  int    `json:"applicable,omitzero"`
+}
+
+// Write reads an export in dir and exclusively creates output in an existing
+// directory. The report contains private prompts, answers and metadata. Export
+// files must be regular files and together fit within 256 MiB.
+func Write(dir, output string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	data, err := load(root)
+	if err != nil {
+		return err
+	}
+	parent, name := filepath.Split(output)
+	if parent == "" {
+		parent = "."
+	}
+	if !filepath.IsLocal(name) || name == "." {
+		return errors.New("expected an output filename")
+	}
+	dst, err := os.OpenRoot(parent)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	f, err := dst.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	w := bufio.NewWriter(f)
+	err = render(w, data)
+	if err == nil {
+		err = w.Flush()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return errors.Join(err, dst.Remove(name))
+	}
+	return nil
 }
 
 func load(root *os.Root) (*report, error) {
@@ -296,4 +349,46 @@ func (r *report) historyMetrics() error {
 		r.Metrics = append(r.Metrics, metric{Summary: s, Revision: key[1], KeyRevision: key[2]})
 	}
 	return nil
+}
+
+// CSP hashes cover only static assets, using the browser's normalized newlines.
+func hash(asset string) string {
+	sum := sha256.Sum256([]byte(strings.ReplaceAll(asset, "\r\n", "\n")))
+	return base64.StdEncoding.EncodeToString(sum[:])
+}
+
+func render(w io.Writer, r *report) error {
+	before, after, _ := strings.Cut(page, "{{DATA}}")
+	before = strings.NewReplacer("{{CSS}}", css, "{{CSS_HASH}}", hash(css), "{{JS_HASH}}", hash(script)).Replace(before)
+	if _, err := io.WriteString(w, before); err != nil {
+		return err
+	}
+	// Escape every string, including object names from optional files. Preserve
+	// large integers as decimal strings before JavaScript can round them.
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	d := jsontext.NewDecoder(bytes.NewReader(b))
+	enc := jsontext.NewEncoder(w, jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
+	for {
+		t, err := d.ReadToken()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if d.StackDepth() > 128 {
+			return errors.New("export contains deeply nested JSON")
+		}
+		if t.Kind() == '0' && len(strings.TrimPrefix(t.String(), "-")) >= 16 && !strings.ContainsAny(t.String(), ".eE") {
+			t = jsontext.String(t.String())
+		}
+		if err := enc.WriteToken(t); err != nil {
+			return err
+		}
+	}
+	_, err = io.WriteString(w, strings.Replace(after, "{{JS}}", script, 1))
+	return err
 }
