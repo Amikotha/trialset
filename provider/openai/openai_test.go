@@ -1,10 +1,12 @@
 package openai
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -259,6 +261,72 @@ func TestMalformedSuccess(t *testing.T) {
 	}
 }
 
+func TestStatus(t *testing.T) {
+	const limit = `{"error":{"code":"rate_limit_exceeded","message":"private-data"}}`
+	const billing = `{"error":{"type":"insufficient_quota"}}`
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		kind   trialset.Kind
+		code   string
+	}{
+		{"rate", 429, limit, trialset.Limited, "rate_limit"},
+		{"quota", 429, billing, trialset.Rejected, "billing"},
+		{"payment", 402, "private-data", trialset.Rejected, "billing"},
+		{"auth", 401, "not JSON", trialset.Rejected, "http_401"},
+		{"options", 400, `{"error":{"code":"private-data"}}`, trialset.Rejected, "http_400"},
+		{"redirect", 307, answer, trialset.Unknown, "http_307"},
+		{"empty success", 204, "", trialset.Quarantined, "http_204"},
+		{"gateway", 502, "private-data", trialset.Unknown, "http_502"},
+		{"server", 500, billing, trialset.Unknown, "http_500"},
+		{"timeout", 408, limit, trialset.Unknown, "http_408"},
+		{"ambiguous", 429, `{"error":{"code":"private-data"}}`, trialset.Unknown, "http_429"},
+		{"malformed", 429, limit + `{}`, trialset.Unknown, "http_429"},
+		{"contradictory", 429, `{"error":{"code":"rate_limit"},"usage":{"completion_tokens":1}}`, trialset.Unknown, "http_429"},
+		{"usage before malformed error", 400, `{"usage":{"completion_tokens":8},"error":{"code":123}}`, trialset.Unknown, "http_400"},
+		{"choices after malformed error", 402, `{"error":{"type":123},"choices":[{}]}`, trialset.Unknown, "http_402"},
+		{"malformed usage", 400, `{"error":{"type":"insufficient_quota"},"usage":8}`, trialset.Unknown, "http_400"},
+		{"duplicate", 429, `{"error":{"code":"insufficient_quota","code":"rate_limit"}}`, trialset.Unknown, "http_429"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mock(t, request(), func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", "12")
+				w.Header().Set("Retry-After-Ms", "125.5")
+				w.Header().Set("X-Request-ID", fakeKey)
+				w.Header().Set("Location", "/next")
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
+			})
+			var delay time.Duration
+			if tc.status == 429 && tc.kind != trialset.Rejected {
+				delay = 125500 * time.Microsecond
+			}
+			if !reflect.DeepEqual(got, trialset.Outcome{Kind: tc.kind, Code: tc.code, RetryAfter: delay}) {
+				t.Errorf("unexpected outcome: %+v", got)
+			}
+		})
+	}
+}
+
+func TestDisconnect(t *testing.T) {
+	for _, status := range []int{200, 400, 402, 429} {
+		got := mock(t, request(), func(w http.ResponseWriter, _ *http.Request) {
+			// Even a valid JSON prefix cannot establish a complete result.
+			w.Header().Set("Content-Length", "1000")
+			w.WriteHeader(status)
+			if status == 200 {
+				io.WriteString(w, answer)
+			} else {
+				io.WriteString(w, `{"error":{"code":"rate_limit"}}`)
+			}
+		})
+		if got.Kind != trialset.Unknown || got.RequestID != "req-1" || status == 429 && got.RetryAfter <= 0 {
+			t.Errorf("incomplete HTTP %d: %+v", status, got)
+		}
+	}
+}
+
 func TestRetryAfter(t *testing.T) {
 	now := time.Unix(1700000000, 0).UTC()
 	for value, want := range map[string]time.Duration{
@@ -270,5 +338,65 @@ func TestRetryAfter(t *testing.T) {
 		if got := retryAfter(headers, now); got != want {
 			t.Errorf("%s: got %s, want %s", value, got, want)
 		}
+	}
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestTransport(t *testing.T) {
+	const base = "https://example.test/v1"
+	calls := 0
+	p, err := newProvider(profile(t, base), base, fakeKey, transportFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		defer req.Body.Close()
+		if d, ok := req.Context().Deadline(); !ok || time.Until(d) > time.Minute || req.GetBody != nil {
+			t.Error("request is unbounded or replayable")
+		}
+		return nil, errors.New(fakeKey)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, modify := range []func(*trialset.Request){
+		func(r *trialset.Request) { r.Model = "other" }, func(r *trialset.Request) { r.MaxOutput++ },
+		func(r *trialset.Request) { r.Temperature = new(float64) }, func(r *trialset.Request) { r.Messages = nil },
+		func(r *trialset.Request) { r.Messages[0].Role = "assistant" },
+		func(r *trialset.Request) { r.Tools = []trialset.ToolSpec{{Name: "lookup", Parameters: `[]`}} },
+		func(r *trialset.Request) {
+			r.Tools = []trialset.ToolSpec{{Name: "lookup", Parameters: `{}`}}
+			r.Messages = append(r.Messages, trialset.Message{Role: "assistant", ToolCalls: []trialset.ToolCall{{ID: "call_1", Name: "lookup", Arguments: `{}`}}},
+				trialset.Message{Role: "tool", ToolCallID: "other"})
+		},
+	} {
+		r := request()
+		modify(&r)
+		if got := p.Generate(t.Context(), r); got.Kind != trialset.Rejected || calls != 0 {
+			t.Fatal("request drift was not rejected before dispatch")
+		}
+	}
+	if got := p.Generate(t.Context(), request()); !reflect.DeepEqual(got, trialset.Outcome{Kind: trialset.Unknown, Code: "transport"}) || calls != 1 {
+		t.Error("uncertain transport error was retried or leaked")
+	}
+}
+
+func TestCancellationDuringBody(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		io.Copy(io.Discard, req.Body)
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		cancel()
+		<-req.Context().Done()
+	}))
+	defer s.Close()
+	p, err := newProvider(profile(t, s.URL), s.URL, fakeKey, s.Client().Transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Generate(ctx, request()); got.Kind != trialset.Unknown {
+		t.Errorf("cancellation: %+v", got)
 	}
 }
