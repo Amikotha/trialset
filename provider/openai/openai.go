@@ -2,14 +2,17 @@
 package openai
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	sdk "github.com/openai/openai-go/v4"
@@ -23,6 +26,8 @@ type Provider struct {
 	chat    sdk.ChatCompletionService
 	hasKey  func(string) bool
 }
+
+var _ trialset.Provider = (*Provider)(nil)
 
 // EndpointHash identifies the HTTPS API base (including the version path).
 // The host is lowercased and the base ends in one slash.
@@ -110,4 +115,49 @@ func singleAttempt(req *http.Request, next option.MiddlewareNext) (*http.Respons
 		res.Body = http.MaxBytesReader(nil, res.Body, 16<<20)
 	}
 	return res, err
+}
+
+// Generate sends at most one POST. A caller deadline can shorten the one-minute
+// limit. Response bodies are limited to 16 MiB after decompression.
+func (p *Provider) Generate(ctx context.Context, r trialset.Request) trialset.Outcome {
+	chat := p.prepare(r)
+	if chat == nil {
+		return trialset.Outcome{Kind: trialset.Rejected, Code: "request_mismatch"}
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+
+	// Read the original bytes: the SDK's typed result can lose duplicate names,
+	// missing fields, and the distinction between zero and absent usage.
+	var res *http.Response
+	_, err := p.chat.New(ctx, chat.params, option.WithResponseBodyInto(&res))
+	out := trialset.Outcome{Kind: trialset.Unknown, Code: "transport"}
+	if res == nil {
+		return out
+	}
+	defer res.Body.Close()
+	id := res.Header.Get("X-Request-ID")
+	if identifier.MatchString(id) && !p.hasKey(id) {
+		out.RequestID = id
+	}
+	if err != nil || res.StatusCode != http.StatusOK {
+		// Only an API error confirms that the SDK read and restored the
+		// complete error body. A disconnect can still leave us with headers.
+		if _, apiError := errors.AsType[*sdk.Error](err); err == nil || apiError && res.StatusCode >= 400 {
+			out.Kind, out.Code = classify(res)
+		}
+		// A 429 can justify slowing the pool even when replay is unsafe.
+		if res.StatusCode == http.StatusTooManyRequests && out.Kind != trialset.Rejected {
+			out.RetryAfter = retryAfter(res.Header, time.Now())
+			if out.Kind == trialset.Unknown && out.RetryAfter == 0 {
+				out.RetryAfter = time.Second
+			}
+		}
+		return out
+	}
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		return out
+	}
+	return p.decode(body, out.RequestID, chat)
 }
