@@ -376,3 +376,34 @@ func TestQuarantineAndPauses(t *testing.T) {
 		f.claim(1, 0, 0, "account paused")
 	}
 }
+
+func TestGradesOrderedImmutableBatch(t *testing.T) {
+	f := setup(t, profile())
+	for i, j := range f.m.Jobs {
+		f.claim(i, 0, 1, "")
+		check(t, f.Finish(f.ctx, j.ID, 1, answer(), epoch))
+	}
+	a := ts.Grade{Schema: ts.Schema, ResponseID: f.evidence(0).ResponseID, Scorer: "exact", KeyRevision: "1", KeyDigest: "digest", Revision: "1", Status: "graded", Score: new(float64)}
+	b, c, d := a, a, a
+	b.Revision, c.Scorer, d.ResponseID = "2", "other", f.evidence(1).ResponseID
+	check(t, f.SaveGrades(f.ctx, []ts.Grade{d, b, a, b, c}))
+	newGrade, conflict := a, a
+	newGrade.KeyRevision, conflict.KeyDigest = "2", "changed"
+	if f.SaveGrades(f.ctx, []ts.Grade{newGrade, conflict}) == nil {
+		t.Fatal("overwrote grade")
+	}
+	conflict.ResponseID = "absent"
+	if f.SaveGrades(f.ctx, []ts.Grade{conflict}) == nil {
+		t.Fatal("saved orphan grade")
+	}
+	invalid := a
+	invalid.Scorer = " exact"
+	if f.SaveGrades(f.ctx, []ts.Grade{invalid}) == nil {
+		t.Fatal("accepted a grade that cannot be exported")
+	}
+	_, got, err := f.Snapshot(f.ctx, f.m.ID)
+	check(t, err)
+	if !reflect.DeepEqual(got, []ts.Grade{a, b, c, d}) {
+		t.Fatal(got)
+	}
+}

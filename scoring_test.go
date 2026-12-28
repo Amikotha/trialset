@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
 
 	ts "github.com/shanthropic/trialset"
+	"github.com/shanthropic/trialset/provider/echo"
 	"github.com/shanthropic/trialset/score"
+	"github.com/shanthropic/trialset/store/sqlite"
 )
 
 // Unimplemented methods panic if an offline operation tries to dispatch work.
@@ -161,6 +164,48 @@ func TestScoreCancellation(t *testing.T) {
 	}
 	if _, err := ts.Score(ctx, s, m, keys, "v1", map[string]ts.Scorer{"exact": fn}); !errors.Is(err, context.Canceled) || len(s.grades) != 0 {
 		t.Fatalf("canceled batch: grades = %+v, err = %v", s.grades, err)
+	}
+}
+
+func TestScoreImmutableBatch(t *testing.T) {
+	ctx := t.Context()
+	_, m, keys := offlineFixture(t, ts.Pending, ts.Pending)
+	keys = append(keys, ts.Key{CaseID: "q0", Scorer: "contains", Reference: new("B"), Revision: "k1"})
+	s, err := sqlite.Open(filepath.Join(t.TempDir(), "grades.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := ts.Run(ctx, s, m, map[string]ts.Provider{"p": echo.Provider{}}, ts.RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	run := func() ([]ts.Grade, error) {
+		return ts.Score(ctx, s, m, keys, "v1", score.Builtins())
+	}
+	keys[1].Reference = new("wrong")
+	first, err := run()
+	if err != nil || len(first) != 3 || first[0].Scorer != "contains" || first[1].Scorer != "exact" {
+		t.Fatalf("initial grades = %+v, %v", first, err)
+	}
+	if again, err := run(); err != nil || !reflect.DeepEqual(again, first) {
+		t.Fatalf("idempotent rescore = %+v, %v", again, err)
+	}
+	// The first exact grade is new. The second conflicts even though both
+	// references score zero. A single SaveGrades transaction must roll back.
+	keys[0].Revision = "k2"
+	keys[1].Reference = new("also wrong")
+	if got, err := run(); err == nil || got != nil {
+		t.Fatalf("accepted changed key without a revision: %+v, %v", got, err)
+	}
+	if saved, err := s.Grades(ctx, m.ID); err != nil || !reflect.DeepEqual(saved, first) {
+		t.Fatalf("conflict changed stored grades: %+v, %v", saved, err)
+	}
+	keys[1].Revision = "k2"
+	if _, err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := s.Grades(ctx, m.ID); err != nil || len(saved) != 5 {
+		t.Fatalf("revised grades: %+v, %v", saved, err)
 	}
 }
 

@@ -41,6 +41,8 @@ type Store struct {
 	mu   sync.RWMutex // Close must wait for transactions to finish.
 }
 
+var _ trialset.Store = (*Store)(nil)
+
 type openMode int
 
 const (

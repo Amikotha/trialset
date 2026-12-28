@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/shanthropic/trialset"
@@ -31,6 +32,22 @@ func (s *Store) Balances(ctx context.Context) ([]trialset.Balance, error) {
 		result = append(result, b)
 	}
 	return result, rows.Err()
+}
+
+// Snapshot reads evidence and grades together. Every write holds mu.RLock,
+// so no commit can occur between these queries.
+func (s *Store) Snapshot(ctx context.Context, manifest string) ([]trialset.Evidence, []trialset.Grade, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	evidence, err := s.evidence(ctx, manifest)
+	if err != nil {
+		return nil, nil, err
+	}
+	grades, err := s.grades(ctx, manifest)
+	if err != nil {
+		return nil, nil, err
+	}
+	return evidence, grades, nil
 }
 
 // Evidence returns all jobs in manifest order with the latest attempt, if any.
@@ -138,4 +155,79 @@ func (s *Store) readJobs(ctx context.Context, selection, id string, audit *trial
 		return nil, errors.New("sqlite: no jobs for manifest")
 	}
 	return result, nil
+}
+
+// SaveGrades appends a batch atomically. Repeating a decision is idempotent;
+// a changed decision requires a new key or rule revision.
+func (s *Store) SaveGrades(ctx context.Context, grades []trialset.Grade) error {
+	return s.saveGrades(ctx, grades, nil)
+}
+
+// SaveGradesWithProvenance commits the scoring event and its decisions together.
+func (s *Store) SaveGradesWithProvenance(ctx context.Context, grades []trialset.Grade, event trialset.Provenance) error {
+	if event.Kind != "score" || len(grades) == 0 {
+		return errors.New("sqlite: expected a scoring event and a nonempty grade batch")
+	}
+	return s.saveGrades(ctx, grades, &event)
+}
+
+func (s *Store) saveGrades(ctx context.Context, grades []trialset.Grade, event *trialset.Provenance) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO grades(response,scorer,key_revision,revision,body) VALUES(?,?,?,?,?)
+			ON CONFLICT(response,scorer,key_revision,revision) DO UPDATE SET body=excluded.body WHERE grades.body=excluded.body`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for i, g := range grades {
+			if err := g.Validate(); err != nil {
+				return fmt.Errorf("sqlite: invalid grade at index %d: %w", i, err)
+			}
+			body, err := json.Marshal(g)
+			if err != nil {
+				return err
+			}
+			if err := requireOne(stmt.ExecContext(ctx, g.ResponseID, g.Scorer, g.KeyRevision, g.Revision, body)); err != nil {
+				return fmt.Errorf("sqlite: save grade at index %d: %w", i, err)
+			}
+		}
+		if event != nil {
+			return insertProvenance(ctx, tx, *event)
+		}
+		return nil
+	})
+}
+
+// Grades orders decisions by manifest position, scorer, key and rule revision.
+func (s *Store) Grades(ctx context.Context, manifest string) ([]trialset.Grade, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.grades(ctx, manifest)
+}
+
+func (s *Store) grades(ctx context.Context, manifest string) ([]trialset.Grade, error) {
+	var exists int
+	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM manifests WHERE id=?`, manifest).Scan(&exists); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT g.body FROM manifest_jobs m
+		JOIN attempts t ON t.job=m.job JOIN grades g ON g.response=t.response
+		WHERE m.manifest=? ORDER BY m.position,g.scorer,g.key_revision,g.revision`, manifest)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []trialset.Grade
+	for rows.Next() {
+		var body []byte
+		var g trialset.Grade
+		if err := rows.Scan(&body); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(body, &g, json.RejectUnknownMembers(true)); err != nil {
+			return nil, err
+		}
+		result = append(result, g)
+	}
+	return result, rows.Err()
 }
