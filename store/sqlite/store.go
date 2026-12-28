@@ -97,8 +97,36 @@ func openStore(path string, mode openMode) (*Store, error) {
 	if err := s.initialize(mode); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
-
+	if err := s.recoverStaged(); err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
 	return s, nil
+}
+
+// A model reply survived but local processing may have had side effects. Keep
+// the reply and its charge, mark the trajectory incomplete, and never run the
+// callback again. The process lock remains held throughout recovery.
+func (s *Store) recoverStaged() error {
+	for {
+		var job string
+		var attempt int
+		var body []byte
+		err := s.db.QueryRow(`SELECT job,number,staged FROM attempts WHERE ended IS NULL AND staged IS NOT NULL LIMIT 1`).Scan(&job, &attempt, &body)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var out trialset.Outcome
+		if json.Unmarshal(body, &out, json.RejectUnknownMembers(true)) != nil || out.Kind != trialset.Accepted || out.Next != nil {
+			return errors.New("sqlite: invalid staged reply")
+		}
+		out.Limit = "processing_interrupted"
+		if err := s.Finish(context.Background(), job, attempt, out, time.Now()); err != nil {
+			return err
+		}
+	}
 }
 
 func openDB(path string, mode openMode) (*sql.DB, error) {

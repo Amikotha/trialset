@@ -3,6 +3,8 @@ package sqlite
 import (
 	"context"
 	"math"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -132,6 +134,42 @@ func TestRegisterPolicyAndIntegrity(t *testing.T) {
 	}
 }
 
+func TestExclusiveOwnerAndRecovery(t *testing.T) {
+	if path := os.Getenv("TRIALSET_LOCK_TEST_PATH"); path != "" && os.Args[len(os.Args)-1] == "lock-child" {
+		if s, err := OpenExisting(path); err == nil {
+			s.Close()
+			t.Fatal("second process acquired database")
+		}
+		return
+	}
+	f := setup(t, profile())
+	f.claim(0, 0, 1, "")
+	exe, err := os.Executable()
+	check(t, err)
+	cmd := exec.CommandContext(f.ctx, exe, "-test.run=^TestExclusiveOwnerAndRecovery$", "--", "lock-child")
+	cmd.Env = append(cmd.Environ(), "TRIALSET_LOCK_TEST_PATH="+f.path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("second process: %v: %s", err, out)
+	}
+	if f.evidence(0).State != ts.Running {
+		t.Fatal("live attempt was recovered")
+	}
+	check(t, f.Close())
+	mustRefuse(t, Create, f.path)
+	f.Store, err = OpenExisting(f.path)
+	check(t, err)
+	defer f.Close()
+	e := f.evidence(0)
+	if e.State != ts.Blocked || e.Outcome.Kind != ts.Unknown || e.Cost != nil || e.Started != epoch {
+		t.Fatal(e)
+	}
+	f.balance(25, 0, false)
+	f.claim(0, 0, 0, "blocked")
+	if f.Finish(f.ctx, e.Job.ID, 1, answer(), epoch) == nil {
+		t.Fatal("late result replaced interruption")
+	}
+}
+
 func TestRejectIncompatibleSchema(t *testing.T) {
 	for _, ddl := range []string{"PRAGMA user_version=999", "DROP INDEX one_response", "PRAGMA application_id=0"} {
 		t.Run(ddl, func(t *testing.T) {
@@ -167,4 +205,46 @@ func TestConcurrentBudget(t *testing.T) {
 		t.Fatal(results)
 	}
 	f.balance(math.MaxInt64, 0, false)
+}
+
+func TestRollingQuotaAcrossProfilesAndRestart(t *testing.T) {
+	p := profile()
+	p.TPM, p.RPM, p.Concurrency = 20, 2, 1
+	q := p
+	q.ID, q.InputBound = "b", 11
+	f := setup(t, p, q)
+	f.claim(0, 0, 1, "")
+	f.claim(1, 0, 0, "concurrency")
+	check(t, f.Finish(f.ctx, f.m.Jobs[0].ID, 1, answer(), epoch))
+	if c := f.claim(1, time.Second, 0, "tpm"); c.Until != epoch.Add(time.Minute) {
+		t.Fatal(c)
+	}
+	f.claim(2, time.Second, 1, "")
+	check(t, f.Finish(f.ctx, f.m.Jobs[2].ID, 1, answer(), epoch.Add(time.Second)))
+	f.reopen()
+	if c := f.claim(3, time.Minute-time.Nanosecond, 0, "rpm"); c.Until != epoch.Add(61*time.Second) {
+		t.Fatal(c)
+	}
+	f.claim(3, time.Minute, 0, "tpm")
+	f.claim(3, 61*time.Second, 1, "")
+	f.balance(35, 10, false)
+}
+
+func TestLimitedCooldownAndAttemptLimit(t *testing.T) {
+	f := setup(t, profile())
+	for n := 1; n <= ts.MaxAttempts; n++ {
+		offset := time.Duration(n-1) * time.Second
+		f.claim(0, offset, n, "")
+		out := ts.Outcome{Kind: ts.Limited, RetryAfter: time.Second}
+		check(t, f.Finish(f.ctx, f.m.Jobs[0].ID, n, out, epoch.Add(offset)))
+		f.reopen()
+		if c := f.claim(1, offset, 0, "cooldown"); c.Until != epoch.Add(offset+time.Second) {
+			t.Fatal(c)
+		}
+		f.balance(0, 0, false)
+	}
+	f.claim(0, time.Minute, 0, "blocked")
+	if e := f.evidence(0); e.Attempt != ts.MaxAttempts || e.Outcome.RetryAfter != time.Second || *e.Cost != 0 {
+		t.Fatal(e)
+	}
 }

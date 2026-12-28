@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
+
+	ts "github.com/shanthropic/trialset"
 )
 
 func TestV2Migration(t *testing.T) {
@@ -53,5 +56,72 @@ func TestV2Migration(t *testing.T) {
 				t.Fatal("migration changed ledger or failed to recover interrupted attempt")
 			}
 		})
+	}
+}
+
+func TestModeAliasesAndFreeUsage(t *testing.T) {
+	p := profile()
+	f := setup(t, p)
+	p.LimitMode = "reserve"
+	check(t, f.Register(f.ctx, plan(t, "2", p)))
+	p.Protocol, p.EndpointHash, p.ServedModel = ts.Echo, "", ""
+	p.InputPrice, p.OutputPrice, p.Fee, p.Cap, p.LimitMode = 0, 0, 0, 0, "usage"
+	f = setup(t, p)
+	f.claim(0, 0, 1, "")
+	check(t, f.Finish(f.ctx, f.m.Jobs[0].ID, 1, ts.Outcome{Kind: ts.Accepted, ServedModel: p.Model}, epoch))
+	f.claim(1, 0, 1, "")
+}
+
+func TestUnknownPoolCooldown(t *testing.T) {
+	p := profile()
+	q := p
+	q.ID = "b"
+	f := setup(t, p, q)
+	for i, out := range []ts.Outcome{
+		{Kind: ts.Unknown, Code: "http_429", RetryAfter: 2 * time.Minute},
+		{Kind: ts.Unknown, Code: "http_502"},
+	} {
+		offset := time.Duration(i) * 2 * time.Minute
+		f.claim(i, offset, 1, "")
+		check(t, f.Finish(f.ctx, f.m.Jobs[i].ID, 1, out, epoch.Add(offset)))
+		f.reopen()
+		f.claim(i, offset, 0, "blocked")
+		if got := f.claim(i+1, offset, 0, "cooldown"); got.Until != epoch.Add(offset+max(out.RetryAfter, time.Minute)) {
+			t.Fatal(got)
+		}
+	}
+	f.balance(50, 0, false)
+	f.claim(2, 3*time.Minute, 1, "")
+}
+
+func TestStageAccountBarrier(t *testing.T) {
+	p, q, other := profile(), profile(), profile()
+	q.ID, q.Pool, other.ID, other.Account = "b", "second", "c", "other"
+	f := setup(t, p, q, other)
+	job := f.m.Jobs[0].ID
+	f.claim(0, 0, 1, "")
+	out := answer()
+	out.Finish = "stop"
+	check(t, f.Stage(f.ctx, job, 1, out))
+	if f.Stage(f.ctx, job, 1, answer()) == nil {
+		t.Fatal("overwrote staged response")
+	}
+	if f.Finish(f.ctx, job, 1, ts.Outcome{Kind: ts.Limited}, epoch) == nil {
+		t.Fatal("authorized a retry after a staged response")
+	}
+	f.claim(1, 0, 0, "processing")
+	f.claim(2, 0, 1, "")
+	f.claim(3, 0, 0, "processing")
+	check(t, f.Finish(f.ctx, job, 1, out, epoch))
+	f.claim(1, 0, 1, "")
+	var saved string
+	check(t, f.db.QueryRow(`SELECT CAST(staged AS TEXT)->>'$.finish' FROM attempts WHERE job=?`, job).Scan(&saved))
+	if saved != "stop" {
+		t.Fatal("lost staged response")
+	}
+	check(t, f.Stage(f.ctx, f.m.Jobs[1].ID, 1, out))
+	f.reopen()
+	if e := f.evidence(1); e.State != ts.Complete || e.Outcome.Limit != "processing_interrupted" || e.Cost == nil || *e.Cost != 5 {
+		t.Fatal(e)
 	}
 }
