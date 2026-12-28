@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"unicode/utf8"
@@ -31,6 +32,31 @@ type AgentState struct {
 	Messages []Message
 	Output   Outcome
 	Turn     int
+}
+
+type progressStore interface {
+	Progress(context.Context, string) (Evidence, error)
+}
+
+func (r *runner) checkBindings(c Case) error {
+	if c.MaxTurns > 1 || len(c.FollowUps) > 0 || len(c.Tools) > 0 || c.Agent != "" {
+		if _, ok := r.store.(progressStore); !ok {
+			return errors.New("multi-turn evaluation requires a store with Progress")
+		}
+	}
+	for _, spec := range c.Tools {
+		tool := r.Tools[spec.Name]
+		if tool.Spec != spec || tool.Call == nil {
+			return fmt.Errorf("tool %q unavailable or differs from plan", spec.Name)
+		}
+	}
+	if c.Agent != "" {
+		a := r.Agents[c.Agent]
+		if a.Revision != c.AgentRevision || a.Next == nil {
+			return fmt.Errorf("agent %q unavailable or differs from plan", c.Agent)
+		}
+	}
+	return nil
 }
 
 func copyMessages(ms []Message) []Message {
@@ -301,4 +327,161 @@ func sampleLimit(c Case, p Profile, turns []Turn, o Outcome) string {
 		return "cost"
 	}
 	return ""
+}
+
+// Only the coordinator can create a continuation. Tool calls are sequential
+// within a turn, and their results are persisted before another model start.
+func (r *runner) advance(ctx context.Context, res *runResult) {
+	o := &res.out
+	c := r.cases[res.job.CaseID]
+	p := res.queue.profile
+	if o.Kind == Continued || o.Next != nil || o.TraceDigest != "" || o.Limit != "" || o.Finish == "submit" || o.Submission != nil {
+		o.Kind, o.Code, o.Next, o.Submission = Quarantined, "invalid_provider_state", nil, nil
+		return
+	}
+	if o.Kind == NotSent || o.Kind == Rejected || o.Kind == Limited {
+		if o.HasResponse() {
+			o.Kind, o.Code = Quarantined, "contradictory_response"
+			return
+		}
+		for _, n := range []*int64{o.InputTokens, o.OutputTokens, o.TotalTokens} {
+			if n != nil && *n != 0 {
+				o.Kind, o.Code = Quarantined, "contradictory_usage"
+				return
+			}
+		}
+	}
+	if o.Kind != Accepted || o.ServedModel != p.ExpectedModel() {
+		return
+	}
+	// Custom adapters must meet the same accounting checks as Chat before
+	// any local code is invoked. The ledger also validates at settlement.
+	if !o.ValidUsage() {
+		o.Kind, o.Code = Quarantined, "invalid_usage"
+		return
+	}
+	if !validCalls(c, *o) || repeatedCall(res.turns, *o) {
+		o.Kind, o.Code = Quarantined, "invalid_tool_calls"
+		return
+	}
+	digest, err := traceDigest(res.turns)
+	if err != nil {
+		o.Kind, o.Code = Quarantined, "trace_error"
+		return
+	}
+	o.TraceDigest = digest
+	if stage, ok := r.store.(interface {
+		Stage(context.Context, string, int, Outcome) error
+	}); ok && (len(o.ToolCalls) > 0 || c.Agent != "") {
+		// Stage is separate from callback execution. If staging fails, avoid
+		// calling the tool and let Finish persist the candidate as incomplete.
+		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), runSaveTimeout/2)
+		res.stageErr = stage.Stage(save, res.job.ID, res.attempt, *o)
+		cancel()
+		if res.stageErr != nil {
+			o.Limit = "checkpoint_failed"
+			return
+		}
+	}
+	sent := 0
+	for _, t := range res.turns {
+		if len(t.Outcome.ToolCalls) == 0 {
+			sent++
+		}
+	}
+	next := requiredPrompt(c, sent)
+	if o.Refusal != "" || (o.Finish != "stop" && o.Finish != "tool_calls") {
+		if scriptInterrupted(c, *o) {
+			o.Limit = "script_interrupted"
+		} else if declares(c, "submit") {
+			o.Limit = "submit_required"
+		}
+		return
+	}
+	turn := len(res.turns) + 1
+	limit := sampleLimit(c, p, res.turns, *o)
+	// A missing usage split blocks a Chat continuation in SQLite until the
+	// operator reconciles it. Claim checks the actual cumulative case totals
+	// (including manual corrections) before releasing any further work.
+	if limit == "unmetered" && p.Protocol == Chat {
+		if meter, ok := r.store.(interface{ EnforcesCaseLimits() bool }); ok && meter.EnforcesCaseLimits() {
+			limit = ""
+		}
+	}
+	if limit == "" && turn >= max(1, res.job.TurnLimit) {
+		limit = "turns"
+	}
+	if len(o.ToolCalls) > 0 {
+		r.advanceTools(ctx, o, limit)
+		return
+	}
+	if c.Agent != "" {
+		if ctx.Err() != nil {
+			o.Limit = "agent_interrupted"
+			return
+		}
+		state := AgentState{Job: res.job, Turn: turn, Messages: Transcript(c, Evidence{Turns: res.turns, Outcome: o}), Output: cloneOutcome(*o)}
+		next, err = r.Agents[c.Agent].Next(ctx, state)
+		if interrupted(ctx, err) {
+			o.Limit = "agent_interrupted"
+			return
+		}
+		if err != nil || len(next) > maxLineBytes || !utf8.ValidString(next) {
+			o.Limit = "agent_error"
+			return
+		}
+	}
+	if next == "" {
+		return
+	}
+	if limit != "" {
+		o.Limit = limit
+		return
+	}
+	o.Kind, o.Next = Continued, &Continuation{Messages: []Message{{Role: "user", Content: next}}}
+}
+
+func interrupted(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func (r *runner) advanceTools(ctx context.Context, o *Outcome, limit string) {
+	// Only a single submit can finish without another generation.
+	submit := len(o.ToolCalls) == 1 && o.ToolCalls[0].Name == "submit"
+	if limit != "" && !submit {
+		o.Limit = limit
+		return
+	}
+	ms := make([]Message, len(o.ToolCalls))
+	for i, call := range o.ToolCalls {
+		if ctx.Err() != nil {
+			o.Limit = "tool_interrupted"
+			return
+		}
+		ms[i] = Message{Role: "tool", ToolCallID: call.ID, Content: submitError}
+		if call.Name == "submit" && !submit {
+			continue
+		}
+		result, err := r.Tools[call.Name].Call(ctx, call.Arguments)
+		if interrupted(ctx, err) {
+			o.Limit = "tool_interrupted"
+			return
+		}
+		switch {
+		case submit:
+			if err == nil && validSubmission(call, result) {
+				o.Submission, o.Finish = &result, "submit"
+				return
+			}
+			if limit != "" {
+				o.Limit = limit
+				return
+			}
+		case err != nil || len(result) > maxToolReply || !utf8.ValidString(result):
+			ms[i].Content = "Tool error: check arguments and try again."
+		default:
+			ms[i].Content = result
+		}
+	}
+	o.Kind, o.Next = Continued, &Continuation{Messages: ms}
 }
