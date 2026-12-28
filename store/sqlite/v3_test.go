@@ -1,7 +1,9 @@
 package sqlite
 
 import (
+	"bytes"
 	"database/sql"
+	"encoding/json/v2"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -9,6 +11,60 @@ import (
 
 	ts "github.com/shanthropic/trialset"
 )
+
+func TestV2ReopensOnlyUnresolvedZeroChatUsage(t *testing.T) {
+	for _, fee := range []int64{0, 1} {
+		t.Run(fmt.Sprint(fee), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "legacy.db")
+			db, err := sql.Open("sqlite3", path)
+			check(t, err)
+			p := profile()
+			p.Fee = fee
+			body, err := json.Marshal(p)
+			check(t, err)
+			_, err = db.Exec(schemaV2 + fmt.Sprintf(`PRAGMA application_id=%d; PRAGMA user_version=2;
+				INSERT INTO accounts VALUES('shared','USD',10000,0,7+%d,0);
+				INSERT INTO pools(id,concurrency,rpm,tpm) VALUES('shared',2,100,1000);
+				INSERT INTO profiles VALUES(1,'a','1','shared','shared',10,'%s');
+				INSERT INTO jobs VALUES('x',1,'x',1,'digest',25,'complete',1),('y',1,'y',1,'digest',25,'complete',1);
+				INSERT INTO manifests VALUES('m','test','1',X'7B7D');
+				INSERT INTO manifest_jobs VALUES('m',0,'x'),('m',1,'y');
+				INSERT INTO attempts(job,number,pool,tokens,reserved,started,ended,outcome,response,cost) VALUES
+				('x',1,'shared',10,25,0,1,CAST('{"kind":"accepted","input_tokens":0,"output_tokens":0}' AS BLOB),'saved',%d),
+				('y',1,'shared',10,25,0,1,CAST('{"kind":"accepted","input_tokens":0,"output_tokens":0}' AS BLOB),'resolved',NULL);
+				INSERT INTO resolutions VALUES('y',1,2,7,CAST('{"job_id":"y","attempt":1,"cost":7}' AS BLOB));`, applicationID, fee, body, fee))
+			check(t, err)
+			check(t, db.Close())
+			f := &fixture{Store: opened(t, path), path: path, t: t, ctx: t.Context()}
+			f.balance(25, 7, false)
+			e, err := f.Progress(f.ctx, "x")
+			check(t, err)
+			if e.State != ts.Complete || e.Cost != nil || e.ResponseID != "saved" || *e.Outcome.InputTokens != 0 {
+				t.Fatal(e)
+			}
+			check(t, f.Resolve(f.ctx, ts.Resolution{JobID: "x", Attempt: 1, Cost: new(int64(5)), Reason: "usage", Evidence: "receipt"}))
+			f.reopen()
+			f.balance(0, 12, false)
+			var ok bool
+			check(t, f.db.QueryRow(`SELECT legacy_cost=? AND cost IS NULL AND (SELECT legacy_cost IS NULL FROM attempts WHERE job='y')
+				FROM attempts WHERE job='x'`, fee).Scan(&ok))
+			if !ok {
+				t.Fatal("incorrect historical charge")
+			}
+			rows, _, audit, err := f.AuditSnapshot(f.ctx, "m")
+			check(t, err)
+			x, y := audit.Attempts[0], audit.Attempts[1]
+			if x.LegacyCost == nil || *x.LegacyCost != fee || x.Cost != nil || y.LegacyCost != nil || rows[0].Cost == nil || *rows[0].Cost != 5 {
+				t.Fatal("audit confused legacy and reconciled charges")
+			}
+			history, err := json.Marshal(audit.Attempts)
+			check(t, err)
+			if bytes.Count(history, []byte(`"legacy_cost"`)) != 1 || !bytes.Contains(history, fmt.Appendf(nil, `"legacy_cost":%d`, fee)) {
+				t.Fatal("attempt JSON must preserve a zero legacy charge and omit a missing one")
+			}
+		})
+	}
+}
 
 func TestV2Migration(t *testing.T) {
 	for _, tc := range []struct{ name, change string }{
