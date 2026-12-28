@@ -6,9 +6,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/shanthropic/trialset"
 	"github.com/shanthropic/trialset/provider/openai"
+	"github.com/shanthropic/trialset/store/sqlite"
 )
 
 func invoke(t *testing.T, want int, command string) string {
@@ -97,6 +99,42 @@ func TestPreflightBeforeOpeningStore(t *testing.T) {
 	invoke(t, failure, "resume"+stateArgs+" -account local -reason verified")
 	if _, err := os.Stat("state.db"); !os.IsNotExist(err) {
 		t.Fatalf("preflight touched the database: %v", err)
+	}
+}
+
+func TestRunStoppedIsIncomplete(t *testing.T) {
+	fixture(t, echoProfile())
+	// Echo has no token usage, so it must stop before the follow-up.
+	const c = `{"case_id":"one","messages":[{"role":"user","content":"answer"}],"follow_ups":["again"],"token_limit":1}`
+	if err := os.WriteFile("cases.jsonl", []byte(c), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invoke(t, success, strings.Replace(planArgs, "plan.json", "limited.json", 1))
+	if got := invoke(t, incomplete, "run -plan limited.json -db state.db"); !strings.Contains(got, `"completed":1`) || !strings.Contains(got, `"stopped":[{`) {
+		t.Fatal(got)
+	}
+}
+
+func TestResumeOnlyUnpausesProfile(t *testing.T) {
+	m := fixture(t, echoProfile())
+	invoke(t, success, "status"+stateArgs)
+	s, err := sqlite.OpenExisting("state.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := m.Jobs[0].ID
+	claim, err := s.Claim(t.Context(), m.ID, job, time.Now())
+	if err == nil {
+		err = s.Finish(t.Context(), job, claim.Attempt, trialset.Outcome{Kind: trialset.Rejected}, time.Now())
+	}
+	if closeErr := s.Close(); closeErr != nil || err != nil {
+		t.Fatalf("pause profile: %v; close: %v", err, closeErr)
+	}
+	const resume = "resume" + stateArgs + " -account local -profile local -reason fake-secret"
+	invoke(t, success, resume)
+	invoke(t, failure, resume) // No longer paused.
+	if got := invoke(t, success, "status"+stateArgs); !strings.Contains(got, `"blocked":1`) {
+		t.Fatal(got)
 	}
 }
 
