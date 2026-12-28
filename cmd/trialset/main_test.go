@@ -10,6 +10,7 @@ import (
 
 	"github.com/shanthropic/trialset"
 	"github.com/shanthropic/trialset/provider/openai"
+	"github.com/shanthropic/trialset/score"
 	"github.com/shanthropic/trialset/store/sqlite"
 )
 
@@ -100,6 +101,61 @@ func TestPreflightBeforeOpeningStore(t *testing.T) {
 	if _, err := os.Stat("state.db"); !os.IsNotExist(err) {
 		t.Fatalf("preflight touched the database: %v", err)
 	}
+}
+
+func TestOfflineScoringAndView(t *testing.T) {
+	other := echoProfile()
+	other.ID, other.Pool = "other", "other"
+	fixture(t, echoProfile(), other)
+	const keys = `{"case_id":"one","revision":"k1","scorer":"casefold","reference":"ANSWER"}
+{"case_id":"one","revision":"k1","scorer":"tool_sequence","reference":"invalid"}`
+	if err := os.WriteFile("multi.jsonl", []byte(keys), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const multi = "score" + stateArgs + " -keys multi.jsonl -revision v1"
+	if got := invoke(t, incomplete, multi); !strings.Contains(got, `"missing":4`) {
+		t.Fatal(got)
+	}
+	invoke(t, success, "run"+stateArgs)
+	if got := invoke(t, incomplete, multi); strings.TrimSpace(got) != `{"graded":2,"missing":0,"total":4,"ungraded":2}` {
+		t.Fatal(got)
+	}
+	const selected = "export" + stateArgs + " -out selected -keys keys.jsonl -revision v1"
+	invoke(t, failure, selected) // No saved exact grades yet.
+	invoke(t, success, scoreArgs)
+	invoke(t, success, selected)
+	invoke(t, success, "export"+stateArgs+" -out history")
+	for dir, want := range map[string]int{"selected": 2, "history": 6} {
+		data, err := os.ReadFile(dir + "/grades.jsonl")
+		if err != nil || bytes.Count(data, []byte("\n")) != want {
+			t.Fatalf("%s: expected %d grades, got %q (%v)", dir, want, data, err)
+		}
+	}
+	invoke(t, success, "view -dir selected -out report.html")
+	invoke(t, failure, "view -dir selected -out report.html")
+}
+
+func TestExportCustomScorer(t *testing.T) {
+	m := fixture(t, echoProfile())
+	const key = `{"case_id":"one","revision":"k1","scorer":"custom","reference":"answer"}`
+	if err := os.WriteFile("keys.jsonl", []byte(key), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invoke(t, invalid, scoreArgs)
+	invoke(t, success, "run"+stateArgs)
+	keys, err := load("keys.jsonl", trialset.LoadKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := sqlite.OpenExisting("state.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = trialset.Score(t.Context(), s, m, keys, "v1", map[string]trialset.Scorer{"custom": score.Exact})
+	if closeErr := s.Close(); err != nil || closeErr != nil {
+		t.Fatalf("score: %v; close: %v", err, closeErr)
+	}
+	invoke(t, success, "export"+stateArgs+" -out selected -keys keys.jsonl -revision v1")
 }
 
 func TestRunStoppedIsIncomplete(t *testing.T) {
