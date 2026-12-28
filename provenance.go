@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 )
@@ -206,4 +208,39 @@ func recordRun(ctx context.Context, s Store, m Manifest, opts RunOptions) error 
 		e.Protocols[p.ID] = ProtocolIdentity{Protocol: p.Protocol, Revision: p.Revision}
 	}
 	return r.RecordProvenance(ctx, e)
+}
+
+// Stores can opt into saving a grading batch and its provenance atomically.
+type scoringRecorder interface {
+	SaveGradesWithProvenance(context.Context, []Grade, Provenance) error
+}
+
+func saveScoring(ctx context.Context, s Store, m Manifest, revision string, rules map[string][]scoringRule, grades []Grade) error {
+	r, ok := s.(scoringRecorder)
+	if !ok {
+		return s.SaveGrades(ctx, grades)
+	}
+	// The caller's keys and scorer map may have changed during a callback.
+	// Use only the exact rule values that produced the grades.
+	e := newProvenance(m, "score")
+	e.ScoringRevision = revision
+	e.Keys = make(map[string][]KeyIdentity, len(rules))
+	e.Scorers = make(map[string]string)
+	for id, group := range rules {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for _, rule := range group {
+			e.Keys[id] = append(e.Keys[id], KeyIdentity{Scorer: rule.scorer, KeyRevision: rule.revision, KeyDigest: rule.digest})
+			if _, seen := e.Scorers[rule.scorer]; seen {
+				continue
+			}
+			name := runtime.FuncForPC(reflect.ValueOf(rule.fn).Pointer()).Name()
+			if !strings.HasPrefix(name, trialsetModule+"/score.") {
+				name = opaqueName(name)
+			}
+			e.Scorers[rule.scorer] = name
+		}
+	}
+	return r.SaveGradesWithProvenance(ctx, grades, e)
 }
