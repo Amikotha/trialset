@@ -3,8 +3,11 @@ package openai
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"math"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/shanthropic/trialset"
 )
@@ -69,5 +72,19 @@ func TestCheckProfile(t *testing.T) {
 	f.Account = "other"
 	if p.CheckProfile(f) == nil {
 		t.Fatal("accepted wrong billing account")
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	now := time.Unix(1700000000, 0).UTC()
+	for value, want := range map[string]time.Duration{
+		now.Add(time.Hour).Format(http.TimeFormat): time.Hour, now.Add(-time.Second).Format(http.TimeFormat): 0,
+		"999999999999999999999": math.MaxInt64, "-5": 0, "bogus": 0, " 12 ": 12 * time.Second,
+		"0.25": 250 * time.Millisecond, "1e500": math.MaxInt64, "NaN": 0, "+Inf": 0,
+	} {
+		headers := http.Header{"Retry-After-Ms": {"-1"}, "Retry-After": {value}}
+		if got := retryAfter(headers, now); got != want {
+			t.Errorf("%s: got %s, want %s", value, got, want)
+		}
 	}
 }
