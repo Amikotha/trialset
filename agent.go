@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"math"
 	"slices"
 	"unicode/utf8"
 )
@@ -257,4 +258,47 @@ func ValidateTrace(e Evidence, c Case) error {
 		}
 	}
 	return nil
+}
+
+func addUsage(total, v int64) int64 {
+	if v < 0 || total > math.MaxInt64-v {
+		return math.MaxInt64
+	}
+	return total + v
+}
+
+func sampleLimit(c Case, p Profile, turns []Turn, o Outcome) string {
+	price := c.CostLimit > 0 && p.Protocol != Echo
+	if !price && c.TokenLimit == 0 {
+		return ""
+	}
+	var cost, tokens int64
+	for i := 0; i <= len(turns); i++ {
+		x := o
+		if i < len(turns) {
+			x = turns[i].Outcome
+		}
+		if !price && x.TotalTokens != nil && *x.TotalTokens > 0 {
+			tokens = addUsage(tokens, *x.TotalTokens)
+			continue
+		}
+		if x.InputTokens == nil || x.OutputTokens == nil || (*x.InputTokens == 0 && *x.OutputTokens == 0) {
+			return "unmetered"
+		}
+		tokens = addUsage(addUsage(tokens, *x.InputTokens), *x.OutputTokens)
+		if price {
+			amount, err := p.Cost(*x.InputTokens, *x.OutputTokens)
+			if err != nil {
+				return "unmetered"
+			}
+			cost = addUsage(cost, amount)
+		}
+	}
+	if c.TokenLimit > 0 && tokens >= c.TokenLimit {
+		return "tokens"
+	}
+	if c.CostLimit > 0 && cost >= c.CostLimit {
+		return "cost"
+	}
+	return ""
 }
