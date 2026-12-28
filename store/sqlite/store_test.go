@@ -2,8 +2,10 @@ package sqlite
 
 import (
 	"context"
+	"math"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,6 +68,16 @@ func (f *fixture) reopen() {
 	f.Store = opened(f.t, f.path)
 }
 
+func (f *fixture) claim(index int, after time.Duration, attempt int, reason string) ts.Claim {
+	f.t.Helper()
+	c, err := f.Claim(f.ctx, f.m.ID, f.m.Jobs[index].ID, epoch.Add(after))
+	check(f.t, err)
+	if c.Attempt != attempt || c.Reason != reason {
+		f.t.Fatalf("job %d: claim %+v, want attempt %d, reason %q", index, c, attempt, reason)
+	}
+	return c
+}
+
 func (f *fixture) evidence(index int) ts.Evidence {
 	f.t.Helper()
 	rows, err := f.Evidence(f.ctx, f.m.ID)
@@ -82,6 +94,44 @@ func (f *fixture) balance(held, settled int64, paused bool) {
 	}
 }
 
+func answer() ts.Outcome {
+	return ts.Outcome{Kind: ts.Accepted, ServedModel: "snapshot", Text: " Î\n猫 ", Finish: "length",
+		InputTokens: new(int64(2)), OutputTokens: new(int64(0))}
+}
+
+func TestRegisterPolicyAndIntegrity(t *testing.T) {
+	f := setup(t, profile())
+	check(t, f.Register(f.ctx, f.m))
+	for _, change := range []func(*ts.Profile){
+		func(p *ts.Profile) { p.Cap++ }, func(p *ts.Profile) { p.Currency = "EUR" },
+		func(p *ts.Profile) { p.Concurrency++ }, func(p *ts.Profile) { p.RPM++ },
+		func(p *ts.Profile) { p.TPM++ }, func(p *ts.Profile) { p.InputPrice++ },
+		func(p *ts.Profile) { p.Account = "new" },
+	} {
+		p := profile()
+		change(&p)
+		m := plan(t, "2", p)
+		if f.Register(f.ctx, m) == nil {
+			t.Fatal("registered drift", p)
+		}
+		if _, err := f.Evidence(f.ctx, m.ID); err == nil {
+			t.Fatal("part of failed registration persisted")
+		}
+	}
+	f.balance(0, 0, false)
+	p := profile()
+	p.ID = "other"
+	m := plan(t, "2", p, profile())
+	check(t, f.Register(f.ctx, m))
+	if _, err := f.Claim(f.ctx, f.m.ID, m.Jobs[0].ID, epoch); err == nil {
+		t.Fatal("claimed a nonmember")
+	}
+	m.Jobs[0].Reserve = 0
+	if f.Register(f.ctx, m) == nil {
+		t.Fatal("registered tampered plan")
+	}
+}
+
 func TestRejectIncompatibleSchema(t *testing.T) {
 	for _, ddl := range []string{"PRAGMA user_version=999", "DROP INDEX one_response", "PRAGMA application_id=0"} {
 		t.Run(ddl, func(t *testing.T) {
@@ -95,4 +145,26 @@ func TestRejectIncompatibleSchema(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConcurrentBudget(t *testing.T) {
+	p := profile()
+	p.Cap, p.Fee = math.MaxInt64, math.MaxInt64-24
+	f := setup(t, p)
+	var wg sync.WaitGroup
+	results := make([]ts.Claim, 2)
+	for i := range results {
+		wg.Go(func() {
+			c, err := f.Claim(f.ctx, f.m.ID, f.m.Jobs[i].ID, epoch)
+			if err != nil {
+				t.Error(err)
+			}
+			results[i] = c
+		})
+	}
+	wg.Wait()
+	if results[0].Attempt+results[1].Attempt != 1 || results[0].Reason+results[1].Reason != "budget" {
+		t.Fatal(results)
+	}
+	f.balance(math.MaxInt64, 0, false)
 }
