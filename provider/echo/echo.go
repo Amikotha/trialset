@@ -8,7 +8,7 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/shanthropic/trialset"
+	"github.com/Amikotha/trialset"
 )
 
 // Provider echoes the latest user or tool message and supports explicit JSON

@@ -14,10 +14,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Amikotha/trialset"
 	"github.com/gofrs/flock"
 	"github.com/ncruces/go-sqlite3"
 	"github.com/ncruces/go-sqlite3/driver"
-	"github.com/shanthropic/trialset"
 )
 
 // schema.sql is the frozen v2 baseline. New and migrated stores run the same DDL.

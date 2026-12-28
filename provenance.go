@@ -118,7 +118,7 @@ type ModuleInfo struct {
 	Replace *ModuleInfo `json:"replace,omitzero"`
 }
 
-const trialsetModule = "github.com/shanthropic/trialset"
+const trialsetModule = "github.com/Amikotha/trialset"
 
 func opaqueName(name string) string {
 	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(name)))

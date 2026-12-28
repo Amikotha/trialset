@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Amikotha/trialset"
 	sdk "github.com/openai/openai-go/v4"
-	"github.com/shanthropic/trialset"
 )
 
 var functionName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)

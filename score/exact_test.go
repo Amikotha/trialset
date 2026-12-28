@@ -3,8 +3,8 @@ package score_test
 import (
 	"testing"
 
-	"github.com/shanthropic/trialset"
-	"github.com/shanthropic/trialset/score"
+	"github.com/Amikotha/trialset"
+	"github.com/Amikotha/trialset/score"
 )
 
 func TestExact(t *testing.T) {

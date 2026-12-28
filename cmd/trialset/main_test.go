@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shanthropic/trialset"
-	"github.com/shanthropic/trialset/provider/openai"
-	"github.com/shanthropic/trialset/score"
-	"github.com/shanthropic/trialset/store/sqlite"
+	"github.com/Amikotha/trialset"
+	"github.com/Amikotha/trialset/provider/openai"
+	"github.com/Amikotha/trialset/score"
+	"github.com/Amikotha/trialset/store/sqlite"
 )
 
 func invoke(t *testing.T, want int, command string) string {

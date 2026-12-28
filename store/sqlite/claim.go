@@ -7,7 +7,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/shanthropic/trialset"
+	"github.com/Amikotha/trialset"
 )
 
 func instant(ns int64) time.Time { return time.Unix(0, ns).UTC() }

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	ts "github.com/shanthropic/trialset"
+	ts "github.com/Amikotha/trialset"
 )
 
 func check(t *testing.T, err error) {

@@ -14,10 +14,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	ts "github.com/shanthropic/trialset"
-	"github.com/shanthropic/trialset/provider/echo"
-	"github.com/shanthropic/trialset/score"
-	"github.com/shanthropic/trialset/store/sqlite"
+	ts "github.com/Amikotha/trialset"
+	"github.com/Amikotha/trialset/provider/echo"
+	"github.com/Amikotha/trialset/score"
+	"github.com/Amikotha/trialset/store/sqlite"
 )
 
 type generate func(context.Context, ts.Request) ts.Outcome

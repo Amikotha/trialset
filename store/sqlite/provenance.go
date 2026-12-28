@@ -8,7 +8,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/shanthropic/trialset"
+	"github.com/Amikotha/trialset"
 )
 
 // RecordProvenance appends an invocation to the registered manifest's history.

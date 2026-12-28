@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shanthropic/trialset"
+	"github.com/Amikotha/trialset"
 )
 
 const (

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	ts "github.com/shanthropic/trialset"
-	"github.com/shanthropic/trialset/score"
+	ts "github.com/Amikotha/trialset"
+	"github.com/Amikotha/trialset/score"
 )
 
 func TestProgressIncludesContinuedTurns(t *testing.T) {

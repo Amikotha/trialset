@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shanthropic/trialset"
+	"github.com/Amikotha/trialset"
 )
 
 const usage = `Usage: trialset <command> [flags]

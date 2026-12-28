@@ -4,7 +4,7 @@ package score
 import (
 	"context"
 
-	"github.com/shanthropic/trialset"
+	"github.com/Amikotha/trialset"
 )
 
 // Exact scores 1 for byte-for-byte equality of the entire visible answer and

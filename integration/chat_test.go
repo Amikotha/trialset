@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	ts "github.com/shanthropic/trialset"
-	"github.com/shanthropic/trialset/provider/openai"
-	"github.com/shanthropic/trialset/store/sqlite"
+	ts "github.com/Amikotha/trialset"
+	"github.com/Amikotha/trialset/provider/openai"
+	"github.com/Amikotha/trialset/store/sqlite"
 )
 
 // Exercise the SDK, scheduler, ledger and restart path together. The test

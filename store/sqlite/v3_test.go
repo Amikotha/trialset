@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	ts "github.com/shanthropic/trialset"
+	ts "github.com/Amikotha/trialset"
 )
 
 func TestV2ReopensOnlyUnresolvedZeroChatUsage(t *testing.T) {

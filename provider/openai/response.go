@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shanthropic/trialset"
+	"github.com/Amikotha/trialset"
 )
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9_./:-]{1,256}$`)

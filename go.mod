@@ -1,4 +1,4 @@
-module github.com/shanthropic/trialset
+module github.com/Amikotha/trialset
 
 go 1.27.0
 

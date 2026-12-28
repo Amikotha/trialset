@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shanthropic/trialset"
+	"github.com/Amikotha/trialset"
 )
 
 // Throttling is independent of retry authorization. After two consecutive

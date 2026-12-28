@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	ts "github.com/shanthropic/trialset"
+	ts "github.com/Amikotha/trialset"
 )
 
 const hostile = "</script><img src=x onerror=alert(1)>&\u2028東京"

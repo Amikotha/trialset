@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/shanthropic/trialset"
+	"github.com/Amikotha/trialset"
 )
 
 // Balances includes every account sharing this database.

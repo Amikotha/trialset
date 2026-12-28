@@ -18,7 +18,7 @@ import (
 	"strconv"
 	"strings"
 
-	ts "github.com/shanthropic/trialset"
+	ts "github.com/Amikotha/trialset"
 )
 
 //go:embed index.html

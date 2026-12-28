@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/shanthropic/trialset"
+	"github.com/Amikotha/trialset"
 )
 
 // Builtins returns a fresh registry of deterministic, offline scorers.

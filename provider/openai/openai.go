@@ -15,9 +15,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Amikotha/trialset"
 	sdk "github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/option"
-	"github.com/shanthropic/trialset"
 )
 
 // Provider is safe for concurrent use. Construct it with New.

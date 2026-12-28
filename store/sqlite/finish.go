@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shanthropic/trialset"
+	"github.com/Amikotha/trialset"
 )
 
 type attempt struct {

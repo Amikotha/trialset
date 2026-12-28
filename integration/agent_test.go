@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	ts "github.com/shanthropic/trialset"
-	"github.com/shanthropic/trialset/score"
-	"github.com/shanthropic/trialset/store/sqlite"
+	ts "github.com/Amikotha/trialset"
+	"github.com/Amikotha/trialset/score"
+	"github.com/Amikotha/trialset/store/sqlite"
 )
 
 // One job crosses a restart, a tool round-trip, a recoverable throttle and an

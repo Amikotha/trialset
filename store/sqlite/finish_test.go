@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	ts "github.com/shanthropic/trialset"
+	ts "github.com/Amikotha/trialset"
 )
 
 func TestNotSentReleasesOnlyBudget(t *testing.T) {
