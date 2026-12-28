@@ -244,3 +244,10 @@ func saveScoring(ctx context.Context, s Store, m Manifest, revision string, rule
 	}
 	return r.SaveGradesWithProvenance(ctx, grades, e)
 }
+
+func writeAudit(ctx context.Context, audit Audit, stage string) error {
+	if err := writeExport(ctx, stage, "metadata.json", []Audit{audit}); err != nil {
+		return err
+	}
+	return writeExport(ctx, stage, "attempts.jsonl", audit.Attempts)
+}
