@@ -67,4 +67,4 @@ The normal build supports `CGO_ENABLED=0`; the race detector needs cgo and a sup
 
 The design draws on [Inspect AI's offline scoring workflow](https://inspect.aisi.org.uk/scoring-workflow.html), [Promptfoo's rate-limit handling](https://github.com/promptfoo/promptfoo/tree/main/src/scheduler) and the dataset conventions of [lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness). Trialset uses its own formats and implementation.
 
-[MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt) · [Changelog](CHANGELOG.md)
+[MIT license](LICENSE) · [Changelog](CHANGELOG.md)
