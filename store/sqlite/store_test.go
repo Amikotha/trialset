@@ -2,10 +2,12 @@ package sqlite
 
 import (
 	"context"
+	"encoding/json/v2"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -246,5 +248,131 @@ func TestLimitedCooldownAndAttemptLimit(t *testing.T) {
 	f.claim(0, time.Minute, 0, "blocked")
 	if e := f.evidence(0); e.Attempt != ts.MaxAttempts || e.Outcome.RetryAfter != time.Second || *e.Cost != 0 {
 		t.Fatal(e)
+	}
+}
+
+func TestResolutionReplayAndHistory(t *testing.T) {
+	f := setup(t, profile())
+	job := f.m.Jobs[0].ID
+	r := ts.Resolution{JobID: job, Cost: new(int64), Reason: "confirmed", Evidence: "ticket", Retry: true}
+	for i := 1; i <= ts.MaxAttempts; i++ {
+		f.claim(0, 0, i, "")
+		r.Attempt = i
+		if f.Resolve(f.ctx, r) == nil {
+			t.Fatal("resolved a running attempt")
+		}
+		check(t, f.Finish(f.ctx, job, i, ts.Outcome{Kind: ts.Unknown, Code: "timeout"}, epoch))
+		f.balance(25, 0, false)
+		r.NoGeneration = false
+		if f.Resolve(f.ctx, r) == nil {
+			t.Fatal("retry without proof")
+		}
+		r.NoGeneration = true
+		if i == ts.MaxAttempts {
+			if f.Resolve(f.ctx, r) == nil {
+				t.Fatal("retry beyond limit")
+			}
+			r.Retry = false
+		}
+		check(t, f.Resolve(f.ctx, r))
+		f.balance(0, 0, false)
+	}
+	f.claim(0, 0, 0, "blocked")
+	var count int
+	check(t, f.db.QueryRow(`SELECT count(*) FROM attempts JOIN resolutions USING(job,number)
+		WHERE attempts.cost IS NULL AND resolutions.cost=0 AND attempts.outcome IS NOT NULL`).Scan(&count))
+	if count != ts.MaxAttempts {
+		t.Fatal("missing attempt or audit record")
+	}
+}
+
+func TestAtomicFinishAndReconciliation(t *testing.T) {
+	f := setup(t, profile())
+	f.claim(0, 0, 1, "")
+	job := f.m.Jobs[0].ID
+	_, err := f.db.Exec(`CREATE TEMP TRIGGER fail BEFORE UPDATE ON jobs BEGIN SELECT RAISE(ABORT,'test'); END`)
+	check(t, err)
+	if f.Finish(f.ctx, job, 1, answer(), epoch) == nil {
+		t.Fatal("expected write failure")
+	}
+	f.balance(25, 0, false)
+	if e := f.evidence(0); e.Outcome != nil || e.State != ts.Running {
+		t.Fatal(e)
+	}
+	_, err = f.db.Exec(`DROP TRIGGER fail`)
+	check(t, err)
+	out := answer()
+	out.InputTokens = nil
+	check(t, f.Finish(f.ctx, job, 1, out, epoch))
+	f.balance(25, 0, false)
+	e := f.evidence(0)
+	if e.Cost != nil || e.State != ts.Complete || e.ResponseID == "" || !reflect.DeepEqual(*e.Outcome, out) {
+		t.Fatal(e)
+	}
+	r := ts.Resolution{JobID: job, Attempt: 1, Cost: new(int64(3)), Reason: "statement", Evidence: "line 1", NoGeneration: true, Retry: true}
+	if f.Resolve(f.ctx, r) == nil || f.Finish(f.ctx, job, 1, answer(), epoch) == nil {
+		t.Fatal("accepted answer was replaceable")
+	}
+	r.Retry, r.NoGeneration = false, false
+	check(t, f.Resolve(f.ctx, r))
+	if f.Resolve(f.ctx, r) == nil {
+		t.Fatal("double settlement")
+	}
+	f.reopen()
+	f.balance(0, 3, false)
+	e.Cost = r.Cost
+	if !reflect.DeepEqual(f.evidence(0), e) {
+		t.Fatal("evidence changed")
+	}
+	var body []byte
+	check(t, f.db.QueryRow(`SELECT body FROM resolutions`).Scan(&body))
+	var saved ts.Resolution
+	check(t, json.Unmarshal(body, &saved))
+	if !reflect.DeepEqual(saved, r) {
+		t.Fatal(saved)
+	}
+}
+
+func TestQuarantineAndPauses(t *testing.T) {
+	p, q := profile(), profile()
+	q.ID = "b"
+	t.Run("model mismatch", func(t *testing.T) {
+		f := setup(t, p)
+		f.claim(0, 0, 1, "")
+		out := answer()
+		out.ServedModel, out.InputTokens = p.Model, new(int64(13))
+		check(t, f.Finish(f.ctx, f.m.Jobs[0].ID, 1, out, epoch))
+		if e := f.evidence(0); e.State != ts.Blocked || e.ResponseID != "" || e.Outcome.Kind != ts.Quarantined || e.Cost != nil {
+			t.Fatal(e)
+		}
+		f.balance(25, 0, true)
+	})
+	for _, code := range []string{"billing", "invalid"} {
+		t.Run(code, func(t *testing.T) {
+			f := setup(t, p, q)
+			f.claim(0, 0, 1, "")
+			check(t, f.Finish(f.ctx, f.m.Jobs[0].ID, 1, ts.Outcome{Kind: ts.Rejected, Code: code}, epoch))
+			f.reopen()
+			f.balance(0, 0, code == "billing")
+			if code == "billing" {
+				f.claim(1, 0, 0, "account paused")
+			} else {
+				f.claim(2, 0, 0, "profile paused")
+				f.claim(1, 0, 1, "")
+			}
+		})
+	}
+	for _, n := range []int64{13, math.MaxInt64} {
+		f := setup(t, p, q)
+		f.claim(0, 0, 1, "")
+		out := answer()
+		out.InputTokens = &n
+		check(t, f.Finish(f.ctx, f.m.Jobs[0].ID, 1, out, epoch))
+		if n == 13 {
+			f.balance(0, 27, true)
+		} else {
+			f.balance(25, 0, true)
+		}
+		f.claim(1, 0, 0, "account paused")
 	}
 }

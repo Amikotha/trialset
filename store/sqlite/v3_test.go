@@ -59,6 +59,45 @@ func TestV2Migration(t *testing.T) {
 	}
 }
 
+func TestUsageLimits(t *testing.T) {
+	p := profile()
+	p.LimitMode, p.Cap = "usage", 5
+	q := p
+	q.ID = "b"
+	f := setup(t, p, q)
+	f.claim(0, 0, 1, "")
+	f.claim(1, 0, 1, "")
+	f.balance(50, 0, false)
+	check(t, f.Finish(f.ctx, f.m.Jobs[0].ID, 1, answer(), epoch))
+	f.claim(2, 0, 0, "budget")
+	check(t, f.Finish(f.ctx, f.m.Jobs[1].ID, 1, answer(), epoch))
+	f.reopen()
+	f.balance(0, 10, false)
+	f.claim(3, 0, 0, "budget")
+	q.ID, q.LimitMode = "other", "reserve"
+	if f.Register(f.ctx, plan(t, "2", q)) == nil {
+		t.Fatal("changed mode on an existing account")
+	}
+
+	p.Cap, p.TokenLimit = 100, 2
+	f = setup(t, p)
+	f.claim(0, 0, 1, "")
+	out := answer()
+	out.InputTokens = new(int64)
+	check(t, f.Finish(f.ctx, f.m.Jobs[0].ID, 1, out, epoch))
+	f.reopen()
+	f.balance(25, 0, false)
+	f.claim(1, 0, 0, "unsettled")
+	r := ts.Resolution{JobID: f.m.Jobs[0].ID, Attempt: 1, Cost: new(int64(5)), Reason: "usage", Evidence: "statement"}
+	if f.Resolve(f.ctx, r) == nil {
+		t.Fatal("missing usage released token hold")
+	}
+	r.Tokens = new(int64(2))
+	check(t, f.Resolve(f.ctx, r))
+	f.reopen()
+	f.claim(1, 0, 0, "token limit")
+}
+
 func TestModeAliasesAndFreeUsage(t *testing.T) {
 	p := profile()
 	f := setup(t, p)
@@ -70,6 +109,47 @@ func TestModeAliasesAndFreeUsage(t *testing.T) {
 	f.claim(0, 0, 1, "")
 	check(t, f.Finish(f.ctx, f.m.Jobs[0].ID, 1, ts.Outcome{Kind: ts.Accepted, ServedModel: p.Model}, epoch))
 	f.claim(1, 0, 1, "")
+}
+
+func TestContinuedAttempts(t *testing.T) {
+	f := setup(t, profile())
+	c := f.m.Cases[0]
+	c.FollowUps = []string{"next", "last"}
+	cfg := f.m.Config
+	cfg.Revision = "2"
+	m, err := ts.Plan(cfg, []ts.Case{c})
+	check(t, err)
+	check(t, f.Register(f.ctx, m))
+	f.m = m
+	job := m.Jobs[0].ID
+	out := answer()
+	out.Kind, out.Next = ts.Continued, &ts.Continuation{Messages: []ts.Message{{Role: "user", Content: "next"}}}
+	f.claim(0, 0, 1, "")
+	check(t, f.Finish(f.ctx, job, 1, out, epoch))
+	f.claim(0, 0, 2, "")
+	check(t, f.Finish(f.ctx, job, 2, ts.Outcome{Kind: ts.Limited}, epoch))
+	if f.claim(0, 0, 3, "").Try != 2 {
+		t.Fatal("wrong retry number")
+	}
+	out.InputTokens, out.Next.Messages[0].Content = nil, "last"
+	check(t, f.Finish(f.ctx, job, 3, out, epoch))
+	f.reopen()
+	f.claim(0, 0, 0, "blocked")
+	r := ts.Resolution{JobID: job, Attempt: 3, Cost: new(int64(5)), Reason: "usage", Evidence: "statement", Retry: true, NoGeneration: true}
+	if f.Resolve(f.ctx, r) == nil {
+		t.Fatal("allowed replay of a continuation")
+	}
+	r.NoGeneration, r.Retry = false, false
+	check(t, f.Resolve(f.ctx, r))
+	f.reopen()
+	if f.claim(0, 0, 4, "").Try != 1 || f.Finish(f.ctx, job, 4, out, epoch) == nil {
+		t.Fatal("incorrect continuation limit")
+	}
+	check(t, f.Finish(f.ctx, job, 4, answer(), epoch))
+	f.balance(0, 15, false)
+	if e := f.evidence(0); e.State != ts.Complete || e.ResponseID == "" || len(e.Turns) != 2 {
+		t.Fatal(e)
+	}
 }
 
 func TestUnknownPoolCooldown(t *testing.T) {
@@ -124,4 +204,61 @@ func TestStageAccountBarrier(t *testing.T) {
 	if e := f.evidence(1); e.State != ts.Complete || e.Outcome.Limit != "processing_interrupted" || e.Cost == nil || *e.Cost != 5 {
 		t.Fatal(e)
 	}
+}
+
+func TestResolvePartialUsage(t *testing.T) {
+	f := setup(t, profile())
+	for i, out := range []ts.Outcome{{Kind: ts.Unknown, InputTokens: new(int64(3))}, {Kind: ts.Quarantined, OutputTokens: new(int64(3))}} {
+		f.claim(i, 0, 1, "")
+		job := f.m.Jobs[i].ID
+		check(t, f.Finish(f.ctx, job, 1, out, epoch))
+		r := ts.Resolution{JobID: job, Attempt: 1, Cost: new(int64(10)), NoGeneration: true, Retry: true, Reason: "usage", Evidence: "receipt"}
+		if f.Resolve(f.ctx, r) == nil {
+			t.Fatal("discarded partial usage")
+		}
+		r.NoGeneration, r.Retry, r.Tokens = false, false, new(int64(2))
+		if f.Resolve(f.ctx, r) == nil {
+			t.Fatal("undercounted partial usage")
+		}
+		r.Tokens = new(int64(3))
+		check(t, f.Resolve(f.ctx, r))
+	}
+}
+
+func TestCaseDispatchLimits(t *testing.T) {
+	f := setup(t, profile())
+	cfg, cases := f.m.Config, f.m.Cases
+	cfg.Revision, cfg.Repeats = "2", 2
+	cases[0].CostLimit, cases[1].TokenLimit = 9, 5
+	cases[0].MaxTurns, cases[1].MaxTurns = 3, 3
+	m, err := ts.Plan(cfg, cases)
+	check(t, err)
+	check(t, f.Register(f.ctx, m))
+	f.m = m
+	for _, i := range []int{0, 2} {
+		job := m.Jobs[i].ID
+		out := answer()
+		out.Kind, out.Next = ts.Continued, &ts.Continuation{Messages: []ts.Message{{Role: "user", Content: "more"}}}
+		f.claim(i, 0, 1, "")
+		check(t, f.Finish(f.ctx, job, 1, out, epoch))
+		f.claim(i, 0, 2, "")
+		r := ts.Resolution{JobID: job, Attempt: 2, Cost: new(int64(4)), Reason: "usage", Evidence: "receipt"}
+		if i == 0 {
+			check(t, f.Finish(f.ctx, job, 2, ts.Outcome{Kind: ts.Unknown}, epoch))
+			r.Retry, r.NoGeneration = true, true
+		} else {
+			out.OutputTokens = nil
+			check(t, f.Finish(f.ctx, job, 2, out, epoch))
+			if f.Resolve(f.ctx, r) == nil {
+				t.Fatal("ignored case token limit")
+			}
+			r.Tokens = new(int64(3))
+		}
+		check(t, f.Resolve(f.ctx, r))
+	}
+	f.reopen()
+	f.claim(0, 0, 0, "case cost limit")
+	f.claim(2, 0, 0, "case token limit")
+	f.claim(1, 0, 1, "")
+	f.claim(3, 0, 1, "")
 }

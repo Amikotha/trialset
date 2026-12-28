@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/shanthropic/trialset"
@@ -283,4 +284,100 @@ func (s *Store) Finish(ctx context.Context, job string, number int, out trialset
 		return requireOne(tx.ExecContext(ctx, `UPDATE jobs SET state=?,turn=?,tries=? WHERE id=? AND state='running' AND attempt=?`,
 			string(state), a.turn, a.tries, job, number))
 	})
+}
+
+// Resolve appends an operator decision without modifying the original attempt.
+// A paid continuation advances the job. Retrying the same turn requires
+// explicit confirmation of non-generation and an available try.
+func (s *Store) Resolve(ctx context.Context, r trialset.Resolution) error {
+	if r.Attempt < 1 || r.Attempt > trialset.MaxAttempts*trialset.MaxTurns || r.Cost == nil || *r.Cost < 0 ||
+		strings.TrimSpace(r.Reason) == "" || strings.TrimSpace(r.Evidence) == "" {
+		return errors.New("sqlite: resolution requires an attempt, cost, reason and evidence")
+	}
+	body, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		a, err := outstanding(ctx, tx, r.JobID, r.Attempt)
+		if err != nil {
+			return err
+		}
+		if a.state != trialset.Blocked && (a.state != trialset.Complete || r.NoGeneration || r.Retry) {
+			return errors.New("sqlite: resolution conflicts with recorded job state")
+		}
+		continued := a.reported.Kind == trialset.Continued
+		if continued && (r.NoGeneration || r.Retry || a.turn >= a.turnLimit) {
+			return errors.New("sqlite: cannot retry or discard a continued turn")
+		}
+		if r.Retry && (!r.NoGeneration || a.tries >= trialset.MaxAttempts) {
+			return errors.New("sqlite: retry requires confirmed non-generation and an available attempt")
+		}
+		if a.profile.Protocol == trialset.Echo && *r.Cost != 0 {
+			return errors.New("sqlite: echo requires a zero cost")
+		}
+		if err := a.resolveTokens(ctx, tx, r); err != nil {
+			return err
+		}
+		if err := a.settle(ctx, tx, *r.Cost); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO resolutions(job,number,recorded,cost,body) VALUES(?,?,?,?,?)`,
+			r.JobID, r.Attempt, time.Now().UnixNano(), *r.Cost, body); err != nil {
+			return err
+		}
+		if continued {
+			a.turn, a.tries = a.turn+1, 0
+		}
+		if r.Retry || continued {
+			return requireOne(tx.ExecContext(ctx, `UPDATE jobs SET state='pending',turn=?,tries=? WHERE id=? AND state='blocked' AND attempt=?`,
+				a.turn, a.tries, r.JobID, r.Attempt))
+		}
+		return nil
+	})
+}
+
+func (a attempt) resolveTokens(ctx context.Context, tx *sql.Tx, r trialset.Resolution) error {
+	out := a.reported
+	if r.Tokens != nil && *r.Tokens < 0 {
+		return errors.New("sqlite: negative resolved token usage")
+	}
+	if r.NoGeneration {
+		// Reserved controller fields are stripped from invalid provider
+		// replies. Their absence cannot establish that no generation ran.
+		if a.staged != nil || out.HasResponse() || out.Code == "invalid_provider_state" {
+			return errors.New("sqlite: non-generation conflicts with recorded response")
+		}
+		for _, n := range []*int64{out.InputTokens, out.OutputTokens, out.TotalTokens, a.actual, r.Tokens} {
+			if n != nil && *n > 0 {
+				return errors.New("sqlite: non-generation conflicts with token usage")
+			}
+		}
+		// A confirmed non-generation ends an ambiguous streak. Never shorten
+		// a cooldown already imposed by the pool.
+		return requireOne(tx.ExecContext(ctx, `UPDATE pools SET failures=0 WHERE id=?`, a.profile.Pool))
+	}
+	if a.actual != nil {
+		if r.Tokens != nil && *r.Tokens != *a.actual {
+			return errors.New("sqlite: resolution conflicts with reported tokens")
+		}
+		return nil
+	}
+	if r.Tokens == nil {
+		if a.caseTokenLimit > 0 || (a.profile.TokenLimit > 0 && a.profile.Protocol != trialset.Echo) {
+			return errors.New("sqlite: resolution requires token usage")
+		}
+		return nil
+	}
+	if *r.Tokens == 0 && (a.profile.Protocol == trialset.Chat || a.caseTokenLimit > 0) {
+		return errors.New("sqlite: generated response requires positive token usage")
+	}
+	// Keep the floor for valid partial usage. A conflicting split or a total
+	// that overflowed account storage needs an independent audited count.
+	input, output, valid := minimumUsage(a.profile, out)
+	partial := out.TotalTokens == nil && (out.InputTokens == nil || out.OutputTokens == nil)
+	if valid && (partial || input+output <= math.MaxInt64-a.tokens) && *r.Tokens < input+output {
+		return errors.New("sqlite: resolution below reported token usage")
+	}
+	return a.addTokens(ctx, tx, *r.Tokens)
 }
