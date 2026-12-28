@@ -192,3 +192,18 @@ func newProvenance(m Manifest, kind string) Provenance {
 		Experiment: m.Config.Experiment, Revision: m.Config.Revision, Build: currentBuild(),
 	}
 }
+
+// Run passes the options after applying its defaults and worker bound.
+func recordRun(ctx context.Context, s Store, m Manifest, opts RunOptions) error {
+	r, ok := s.(provenanceRecorder)
+	if !ok {
+		return nil
+	}
+	e := newProvenance(m, "run")
+	e.Options = &DispatchOptions{Workers: opts.Workers, Timeout: opts.Timeout.String(), MaxWait: opts.MaxWait.String()}
+	e.Protocols = make(map[string]ProtocolIdentity, len(m.Config.Profiles))
+	for _, p := range m.Config.Profiles {
+		e.Protocols[p.ID] = ProtocolIdentity{Protocol: p.Protocol, Revision: p.Revision}
+	}
+	return r.RecordProvenance(ctx, e)
+}
