@@ -199,3 +199,30 @@ func TestSelectGrades(t *testing.T) {
 		t.Fatal("accepted incomplete manifest")
 	}
 }
+
+func TestSummarize(t *testing.T) {
+	s, m, keys := offlineRepeats(t, 2, ts.Complete, ts.Complete)
+	// One ungraded repeat: case means are 0.5 and 1.0, with equal weight.
+	keys = append(keys, ts.Key{CaseID: "q0", Scorer: "bad", Reference: new(""), Revision: "k1"})
+	fn := func(_ context.Context, e ts.Evidence, ref string) (ts.Result, error) {
+		if ref == "" || e.Job == m.Jobs[3] {
+			return ts.Result{}, errors.New("ungraded")
+		}
+		if e.Job.Repeat == 1 {
+			return ts.Result{Score: 1}, nil
+		}
+		return ts.Result{Score: 0}, nil
+	}
+	grades, err := ts.Score(t.Context(), s, m, keys, "v1", map[string]ts.Scorer{"bad": fn, "exact": fn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ts.Summarize(m, s.rows, grades)
+	if len(got) != 2 || got[0].Scorer != "bad" || got[0].Mean != nil || got[0].StdErr != nil {
+		t.Fatalf("summaries: %+v", got)
+	}
+	b := got[1]
+	if b.ProfileID != "p" || b.Graded != 3 || b.Ungraded != 1 || b.Cases != 2 || *b.Mean != 0.75 || *b.StdErr != 0.25 {
+		t.Errorf("unexpected summary: %+v", b)
+	}
+}
